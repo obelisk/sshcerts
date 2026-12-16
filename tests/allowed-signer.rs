@@ -1,5 +1,7 @@
 use sshcerts::error::Error;
-use sshcerts::ssh::{AllowedSigner, AllowedSignerParsingError as ParseError, KeyType};
+use sshcerts::ssh::{
+    AllowedSigner, AllowedSignerParsingError as ParseError, AllowedSigners, KeyType,
+};
 use sshcerts::PublicKey;
 
 const KEY: &str =
@@ -45,6 +47,8 @@ fn parse_allowed_signer() {
 fn parse_quoted_fields_and_comments() {
     for (line, expected) in [
         (format!("alice {KEY}"), signer(&["alice"])),
+        (format!("alice,,bob, {KEY}"), signer(&["alice", "", "bob"])),
+        (format!("alice,, {KEY}"), signer(&["alice", ""])),
         (
             format!(r#""alice smith,bob" {KEY} # "comment"#),
             signer(&["alice smith", "bob"]),
@@ -58,7 +62,7 @@ fn parse_quoted_fields_and_comments() {
             ),
             AllowedSigner {
                 cert_authority: true,
-                namespaces: Some(vec!["git".into(), "#a b".into(), "c\"d".into()]),
+                namespaces: Some(vec!["git".into(), "".into(), "#a b".into(), "c\"d".into()]),
                 ..signer(&["alice"])
             },
         ),
@@ -89,11 +93,12 @@ fn reject_invalid_entries() {
         String::new(),
         format!("# alice {KEY}"),
         format!("\"a b {KEY}"),
-        format!("alice,,bob {KEY}"),
+        format!(r#""" {KEY}"#),
         format!("alice {KEY}\nbob {KEY}"),
         format!("a\0b {KEY}"),
         "alice cert-authority".into(),
         format!("alice ecdsa-sha2-nistp384 {data}"),
+        format!("alice {KEY}AAAA"), // Extra bytes inside the key blob
         format!("alice \"ssh-ed25519\" {data}"),
         format!("alice ssh-ed25519 \"{data}\""),
         format!("alice ssh-ed25519\u{a0}{data} comment"),
@@ -101,6 +106,11 @@ fn reject_invalid_entries() {
     ] {
         assert!(AllowedSigner::from_string(&line).is_err(), "{line:?}");
     }
+
+    assert!(matches!(
+        AllowedSigners::from_string("# comment\n\nalice cert-authority"),
+        Err(Error::InvalidAllowedSigners(ParseError::MissingKey, 3))
+    ));
 }
 
 #[test]
@@ -153,6 +163,7 @@ fn parse_validity_times() {
         ("200001011223z", 946729380),
         ("20000101122345UTC", 946729425),
         ("20000101utc", 946684800),
+        ("20161231235960Z", 1483228800), // OpenSSH carries a leap second into the next minute.
     ] {
         assert_eq!(parse(time).unwrap(), expected, "{time}");
     }
@@ -191,7 +202,7 @@ fn reject_unwritable_entries() {
     for principals in [&[][..], &[""], &["a,b"], &["a\"b"], &["a\nb"], &["a\0b"]] {
         assert!(signer(principals).to_line().is_err(), "{principals:?}");
     }
-    for namespace in ["", "a,b", "a\nb", "a\0b"] {
+    for namespace in ["a,b", "a\nb", "a\0b"] {
         let mut entry = signer(&["alice"]);
         entry.namespaces = Some(vec![namespace.into()]);
         assert!(entry.to_line().is_err(), "{namespace:?}");
@@ -231,7 +242,8 @@ fn ssh_keygen_verifies_written_entry() {
     assert_eq!(AllowedSigner::from_string(&line).unwrap(), entry);
 
     let path = std::env::temp_dir().join(format!("sshcerts-signers-{}", std::process::id()));
-    for (date, allowed) in [("20240504Z", true), ("20240506Z", false)] {
+    // OpenSSH accepts the exact valid-before instant.
+    for (date, allowed) in [("20240505000000Z", true), ("20240505000001Z", false)] {
         writeln!(File::create_new(&path).unwrap(), "{line}").unwrap();
         let result = Command::new("ssh-keygen")
             .args(["-Y", "verify", "-I", "#alice smith", "-n", "file"])
