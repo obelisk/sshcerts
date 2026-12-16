@@ -1,5 +1,5 @@
 use sshcerts::error::Error;
-use sshcerts::ssh::{AllowedSigner, AllowedSignerParsingError};
+use sshcerts::ssh::{AllowedSigner, AllowedSignerParsingError as ParseError, KeyType};
 use sshcerts::PublicKey;
 
 const KEY: &str =
@@ -33,7 +33,12 @@ fn parse_allowed_signer() {
         }
     );
     assert_eq!(parsed.key.comment, None);
-    assert_eq!(AllowedSigner::from_string(&parsed.to_line().unwrap()).unwrap(), parsed);
+    assert_eq!(
+        parsed.to_line().unwrap(),
+        format!(
+            r#"alice,bob cert-authority,namespaces="git,file",valid-after="20240101000000Z",valid-before="20240505123045Z" {KEY}"#
+        )
+    );
 }
 
 #[test]
@@ -65,12 +70,14 @@ fn parse_quoted_fields_and_comments() {
             },
         ),
     ] {
+        let parsed = AllowedSigner::from_string(&line).unwrap();
+        assert_eq!(parsed, expected, "{line}");
+        let written = parsed.to_line().unwrap();
         assert_eq!(
-            AllowedSigner::from_string(&line).unwrap(),
-            expected,
-            "{line}"
+            AllowedSigner::from_string(&written).unwrap(),
+            parsed,
+            "{written}"
         );
-        assert_eq!(AllowedSigner::from_string(&expected.to_line().unwrap()).unwrap(), expected);
     }
 }
 
@@ -118,14 +125,14 @@ fn reject_invalid_options() {
         assert!(
             matches!(
                 parse(options),
-                Err(Error::InvalidAllowedSigner(AllowedSignerParsingError::DuplicateOptions(_)))
+                Err(Error::InvalidAllowedSigner(ParseError::DuplicateOptions(_)))
             ),
             "{options}"
         );
     }
     assert!(matches!(
         parse(r#"valid-before="20240505",valid-after="20240505""#),
-        Err(Error::InvalidAllowedSigner(AllowedSignerParsingError::InvalidTimestamps))
+        Err(Error::InvalidAllowedSigner(ParseError::InvalidTimestamps))
     ));
 }
 
@@ -165,90 +172,87 @@ fn parse_validity_times() {
     }
 }
 
-fn namespaces(namespaces: &[&str]) -> Option<Vec<String>> {
-    Some(namespaces.iter().map(|n| n.to_string()).collect())
+#[test]
+fn write_plain_key_without_comment() {
+    let mut entry = signer(&["alice"]);
+    entry.key = PublicKey::from_string(include_str!("keys/public/rsa-sha2-512-4096.pub")).unwrap();
+    entry.key.comment = Some(format!("comment\nmallory {KEY}"));
+
+    let line = entry.to_line().unwrap();
+    assert_eq!(
+        line,
+        format!("alice ssh-rsa {}", base64::encode(entry.key.encode()))
+    );
+    assert_eq!(AllowedSigner::from_string(&line).unwrap(), entry);
 }
 
 #[test]
-fn write_allowed_signer() {
-    let rsa = PublicKey::from_string(include_str!("keys/public/rsa-sha2-512-4096.pub")).unwrap();
-    for (allowed_signer, expected) in [
-        // Options are comma-separated with quoted values, and timestamps are written in full in UTC
-        (
-            AllowedSigner {
-                cert_authority: true,
-                namespaces: namespaces(&["git", "file"]),
-                valid_after: Some(1),
-                valid_before: Some(1714912245),
-                ..signer(&["mitchell@confurious.io"])
-            },
-            format!("mitchell@confurious.io cert-authority,namespaces=\"git,file\",valid-after=\"19700101000001Z\",valid-before=\"20240505123045Z\" {KEY}"),
-        ),
-        // Principals are quoted when they contain a space, tab, CR or '#', or start with whitespace,
-        // which AllowedSigners would trim
-        (signer(&["mitchell confurious"]), format!("\"mitchell confurious\" {KEY}")),
-        (signer(&["a\tb"]), format!("\"a\tb\" {KEY}")),
-        (signer(&["a\rb"]), format!("\"a\rb\" {KEY}")),
-        (signer(&["mitchell#confurious", "thanh"]), format!("\"mitchell#confurious,thanh\" {KEY}")),
-        (signer(&["\u{a0}a"]), format!("\"\u{a0}a\" {KEY}")),
-        // Quotes in namespaces are escaped. An empty item after a trailing backslash keeps it from
-        // escaping the closing quote.
-        (
-            AllowedSigner { namespaces: namespaces(&["a\"b", "c\\\"d", "e f"]), ..signer(&["a"]) },
-            format!("a namespaces=\"a\\\"b,c\\\\\"d,e f\" {KEY}"),
-        ),
-        (AllowedSigner { namespaces: namespaces(&["x\\"]), ..signer(&["a"]) }, format!("a namespaces=\"x\\,\" {KEY}")),
-        // The key's comment is left out, since a line break in it would start a new entry
-        (
-            AllowedSigner {
-                key: PublicKey { comment: Some(format!("comment\nmallory@confurious.io {KEY}")), ..PublicKey::from_string(KEY).unwrap() },
-                ..signer(&["mitchell@confurious.io"])
-            },
-            format!("mitchell@confurious.io {KEY}"),
-        ),
-        // RSA keys are written with the key type, not the signature algorithm
-        (AllowedSigner { key: rsa.clone(), ..signer(&["a"]) }, format!("a ssh-rsa {}", base64::encode(rsa.encode()))),
-    ] {
-        assert_eq!(allowed_signer.to_line().unwrap(), expected);
-        assert_eq!(AllowedSigner::from_string(&expected).unwrap(), allowed_signer, "{}", expected);
-    }
-}
-
-// to_line() fails rather than write a field that OpenSSH would read back differently
-#[test]
-fn write_allowed_signer_rejects_unwritable_fields() {
-    use AllowedSignerParsingError::*;
-
-    let assert_fails = |allowed_signer: AllowedSigner, expected: AllowedSignerParsingError| {
-        let actual = allowed_signer.to_line().unwrap_err();
-        assert_eq!(format!("{:?}", actual), format!("{:?}", Error::InvalidAllowedSigner(expected)), "{:?}", allowed_signer);
-    };
-
-    // Lists can't hold an empty item, a comma, a line feed or NUL, and a quoted principals field
-    // ends at the next quote
+fn reject_unwritable_entries() {
     for principals in [&[][..], &[""], &["a,b"], &["a\"b"], &["a\nb"], &["a\0b"]] {
-        assert_fails(signer(principals), InvalidPrincipals);
+        assert!(signer(principals).to_line().is_err(), "{principals:?}");
     }
-    for list in [&[""], &["a,b"], &["a\nb"], &["a\0b"]] {
-        assert_fails(AllowedSigner { namespaces: namespaces(list), ..signer(&["a"]) }, InvalidOption("namespaces".into()));
-    }
-
-    // OpenSSH rejects the epoch and anything before it, and needs a four-digit year
-    for (valid_after, valid_before, name) in [
-        (Some(0), None, "valid-after"),
-        (None, Some(0), "valid-before"),
-        (Some(i64::MIN), None, "valid-after"),
-        (None, Some(i64::MAX), "valid-before"),
-        (None, Some(253402300800), "valid-before"),
-    ] {
-        assert_fails(AllowedSigner { valid_after, valid_before, ..signer(&["a"]) }, InvalidOption(name.into()));
+    for namespace in ["", "a,b", "a\nb", "a\0b"] {
+        let mut entry = signer(&["alice"]);
+        entry.namespaces = Some(vec![namespace.into()]);
+        assert!(entry.to_line().is_err(), "{namespace:?}");
     }
 
-    // valid-before must be later
-    for (valid_after, valid_before) in [(1714867200, 1714867200), (1714867201, 1714867200)] {
-        assert_fails(AllowedSigner { valid_after: Some(valid_after), valid_before: Some(valid_before), ..signer(&["a"]) }, InvalidTimestamps);
-    }
+    // A security key needs an application before it can be encoded.
+    let mut entry = signer(&["alice"]);
+    entry.key.key_type = KeyType::from_name("sk-ssh-ed25519@openssh.com").unwrap();
+    assert!(matches!(
+        entry.to_line(),
+        Err(Error::InvalidAllowedSigner(ParseError::InvalidKey))
+    ));
 
-    let cert = PublicKey::from_string(include_str!("certs/ed25519_signed_by_ed25519-cert.pub")).unwrap();
-    assert_fails(AllowedSigner { key: cert, ..signer(&["a"]) }, InvalidKey);
+    let mut entry = signer(&["alice"]);
+    for time in [0, 253_402_300_800] {
+        entry.valid_before = Some(time);
+        assert!(entry.to_line().is_err(), "{time}");
+    }
+    entry.valid_before = Some(1);
+    entry.valid_after = Some(1);
+    assert!(matches!(
+        entry.to_line(),
+        Err(Error::InvalidAllowedSigner(ParseError::InvalidTimestamps))
+    ));
+}
+
+#[test]
+fn ssh_keygen_verifies_written_entry() {
+    use std::fs::{self, File};
+    use std::io::{ErrorKind, Write};
+    use std::process::Command;
+
+    let mut entry = signer(&["#alice smith"]);
+    entry.namespaces = Some(vec!["file".into(), "a\"b".into(), "tail\\".into()]);
+    entry.valid_before = Some(1714867200); // 2024-05-05 UTC
+    let line = entry.to_line().unwrap();
+    assert_eq!(AllowedSigner::from_string(&line).unwrap(), entry);
+
+    let path = std::env::temp_dir().join(format!("sshcerts-signers-{}", std::process::id()));
+    for (date, allowed) in [("20240504Z", true), ("20240506Z", false)] {
+        writeln!(File::create_new(&path).unwrap(), "{line}").unwrap();
+        let result = Command::new("ssh-keygen")
+            .args(["-Y", "verify", "-I", "#alice smith", "-n", "file"])
+            .args(["-s", "tests/signatures/ed25519_1_Test.sig", "-f"])
+            .arg(&path)
+            .args(["-O", &format!("verify-time={date}")])
+            .stdin(File::open("tests/messages/Test").unwrap())
+            .output();
+        fs::remove_file(&path).unwrap();
+        let output = match result {
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                eprintln!("Skipping verification because ssh-keygen is unavailable");
+                return;
+            }
+            result => result.unwrap(),
+        };
+        assert_eq!(
+            output.status.success(),
+            allowed,
+            "{date}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }

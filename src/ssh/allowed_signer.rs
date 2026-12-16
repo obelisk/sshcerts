@@ -3,16 +3,14 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
-use chrono::prelude::Local;
-use chrono::{DateTime, Duration, LocalResult, NaiveDate, NaiveDateTime, TimeZone};
+use chrono::{Duration, Local, LocalResult, NaiveDate, NaiveDateTime, TimeZone, Utc};
 
-use super::pubkey::PublicKey;
+use super::pubkey::{PublicKey, PublicKeyKind};
 use crate::{error::Error, Result};
 use AllowedSignerParsingError as ParseError;
 
 /// A type to represent the different kinds of errors.
 #[derive(Debug)]
-#[non_exhaustive]
 pub enum AllowedSignerParsingError {
     /// Parsing failed because of double quotes
     InvalidQuotes,
@@ -57,12 +55,7 @@ impl fmt::Display for AllowedSignerParsingError {
     }
 }
 
-/// A type which represents an allowed signer entry.
-/// Please refer to [ssh-keygen-1.ALLOWED_SIGNERS] for more details about the format.
-/// [ssh-keygen-1.ALLOWED_SIGNERS]: https://man.openbsd.org/ssh-keygen.1#ALLOWED_SIGNERS
-///
-/// Every entry returned by [`AllowedSigner::from_string`] can be written with
-/// [`AllowedSigner::to_line`], but an entry built by hand might not be.
+/// One entry in an [OpenSSH allowed signers file](https://man.openbsd.org/ssh-keygen.1#ALLOWED_SIGNERS).
 #[derive(Debug, PartialEq, Eq)]
 pub struct AllowedSigner {
     /// Principal patterns, such as `user@example.com` or `*@example.com`.
@@ -84,9 +77,7 @@ pub struct AllowedSigner {
     pub key: PublicKey,
 }
 
-/// A type which represents a collection of allowed signer entries.
-/// Please refer to [ssh-keygen-1.ALLOWED_SIGNERS] for more details about the format.
-/// [ssh-keygen-1.ALLOWED_SIGNERS]: https://man.openbsd.org/ssh-keygen.1#ALLOWED_SIGNERS
+/// A collection of [`AllowedSigner`] entries, one per line.
 #[derive(Debug, PartialEq, Eq)]
 pub struct AllowedSigners(pub Vec<AllowedSigner>);
 
@@ -94,7 +85,7 @@ impl AllowedSigner {
     /// Parse one allowed signers line. Options form a single comma-separated field
     /// with double-quoted values. Timestamps must be after the Unix epoch.
     /// The key must be a plain public key, even for a certificate authority.
-    /// Text after the key is ignored.
+    /// Text after the key is ignored. Use [`Self::to_line`] to write the entry.
     ///
     /// # Example
     ///
@@ -107,6 +98,8 @@ impl AllowedSigner {
     /// )).unwrap();
     /// assert!(signer.cert_authority);
     /// assert_eq!(signer.principals, ["alice", "bob"]);
+    /// let line = signer.to_line().unwrap();
+    /// assert_eq!(AllowedSigner::from_string(&line).unwrap(), signer);
     /// ```
     pub fn from_string(s: &str) -> Result<AllowedSigner> {
         let line = s.trim_matches(WHITESPACE);
@@ -120,9 +113,6 @@ impl AllowedSigner {
         let (principals, rest) =
             split_field(line).ok_or(Error::InvalidAllowedSigner(ParseError::InvalidQuotes))?;
         let principals: Vec<_> = principals.split(',').map(String::from).collect();
-        if principals.iter().any(String::is_empty) {
-            return Err(Error::InvalidAllowedSigner(ParseError::InvalidPrincipals));
-        }
 
         // Like OpenSSH's parse_principals_key_and_options(), try a key first.
         // If that fails, allow exactly one options field before the key.
@@ -140,11 +130,6 @@ impl AllowedSigner {
             }
         };
 
-        // PublicKey reads a plain key blob. A certificate has a nonce before the key.
-        if key.key_type.is_cert {
-            return Err(Error::InvalidAllowedSigner(ParseError::InvalidKey));
-        }
-
         let mut signer = AllowedSigner {
             principals,
             cert_authority: false,
@@ -154,6 +139,7 @@ impl AllowedSigner {
             key,
         };
         signer.parse_options(options)?;
+        signer.validate()?;
         Ok(signer)
     }
 
@@ -210,6 +196,38 @@ impl AllowedSigner {
                 .ok_or_else(invalid)?;
         }
 
+        Ok(())
+    }
+
+    // Callers can construct or edit a signer directly, so check it on both input and output.
+    fn validate(&self) -> Result<()> {
+        // PublicKey::encode expects a plain key and an application for security keys.
+        let key_type = &self.key.key_type;
+        let has_application = match &self.key.kind {
+            PublicKeyKind::Ed25519(k) => k.sk_application.is_some(),
+            PublicKeyKind::Ecdsa(k) => k.sk_application.is_some(),
+            PublicKeyKind::Rsa(_) => false,
+        };
+        if key_type.is_cert
+            || key_type.is_sk != has_application
+            || key_type.plain.contains(['\n', '\0'])
+        {
+            return Err(Error::InvalidAllowedSigner(ParseError::InvalidKey));
+        }
+
+        let invalid_item = |s: &str| s.is_empty() || s.contains([',', '\n', '\0']);
+        let invalid_principal = |p: &String| invalid_item(p) || p.contains('"');
+        if self.principals.is_empty() || self.principals.iter().any(invalid_principal) {
+            return Err(Error::InvalidAllowedSigner(ParseError::InvalidPrincipals));
+        }
+        if let Some(namespaces) = &self.namespaces {
+            if namespaces.iter().any(|n| invalid_item(n)) {
+                return Err(Error::InvalidAllowedSigner(ParseError::InvalidOption(
+                    "namespaces".into(),
+                )));
+            }
+        }
+
         if let (Some(after), Some(before)) = (self.valid_after, self.valid_before) {
             if after >= before {
                 return Err(Error::InvalidAllowedSigner(ParseError::InvalidTimestamps));
@@ -217,77 +235,59 @@ impl AllowedSigner {
         }
         Ok(())
     }
-    /// Write the entry as a line that OpenSSH reads back as the same entry. The key's comment is
-    /// left out.
+
+    /// Format one OpenSSH allowed signers entry without a trailing newline.
+    /// The key comment is omitted because it may contain additional lines.
     ///
-    /// Fails when no such line exists:
-    /// - `principals` is empty, or a principal is empty or contains `,`, `"`, a line feed or NUL
-    /// - a namespace is empty or contains `,`, a line feed or NUL
-    /// - `valid_before <= valid_after`, or a timestamp is not after the epoch or is past year 9999
-    /// - the key is a certificate
+    /// # Errors
+    ///
+    /// Requires a plain public key and at least one principal. List items cannot
+    /// be empty or contain commas, line feeds or NULs. Principals also cannot
+    /// contain double quotes. Times must fall after the Unix epoch and before
+    /// the year 10000 UTC, with `valid_after` earlier than `valid_before`.
     pub fn to_line(&self) -> Result<String> {
-        use AllowedSignerParsingError::*;
+        self.validate()?;
 
-        if self.key.key_type.is_cert {
-            return Err(Error::InvalidAllowedSigner(InvalidKey));
-        }
-
-        // A quoted principals field ends at the next double quote (split_field)
-        if self.principals.is_empty() || !self.principals.iter().all(|p| is_list_item(p) && !p.contains('"')) {
-            return Err(Error::InvalidAllowedSigner(InvalidPrincipals));
-        }
         let principals = self.principals.join(",");
-        // AllowedSigners trims any leading whitespace off a line
-        let mut line = if principals.contains([' ', '\t', '\r', '#']) || principals.starts_with(char::is_whitespace) {
-            format!("\"{}\"", principals)
+        let mut line = if principals.contains(|c: char| c == '#' || c.is_whitespace()) {
+            format!("\"{principals}\"")
         } else {
             principals
         };
 
-        // OpenSSH requires comma-separated options with quoted values
         let mut options = Vec::new();
-
         if self.cert_authority {
             options.push("cert-authority".to_string());
         }
-
         if let Some(namespaces) = &self.namespaces {
-            if !namespaces.iter().all(|n| is_list_item(n)) {
-                return Err(Error::InvalidAllowedSigner(InvalidOption("namespaces".to_string())));
-            }
             let mut value = namespaces.join(",").replace('"', "\\\"");
-            // A trailing backslash would escape the closing quote (split_quoted). An empty item after
-            // it is skipped when reading.
+            // A final backslash would escape the closing quote. Both parsers
+            // ignore the empty namespace after a trailing comma.
             if value.ends_with('\\') {
                 value.push(',');
             }
-            options.push(format!("namespaces=\"{}\"", value));
+            options.push(format!("namespaces=\"{value}\""));
         }
-
-        // sshsigopt_parse() rejects this pair
-        if let (Some(valid_before), Some(valid_after)) = (self.valid_before, self.valid_after) {
-            if valid_before <= valid_after {
-                return Err(Error::InvalidAllowedSigner(InvalidTimestamps));
-            }
-        }
-
-        for (name, timestamp) in [("valid-after", self.valid_after), ("valid-before", self.valid_before)] {
+        for (name, timestamp) in [
+            ("valid-after", self.valid_after),
+            ("valid-before", self.valid_before),
+        ] {
             if let Some(timestamp) = timestamp {
-                let timestamp = format_timestamp(timestamp).ok_or_else(|| Error::InvalidAllowedSigner(InvalidOption(name.to_string())))?;
-                options.push(format!("{}=\"{}\"", name, timestamp));
+                let time = format_timestamp(timestamp).ok_or_else(|| {
+                    Error::InvalidAllowedSigner(ParseError::InvalidOption(name.into()))
+                })?;
+                options.push(format!("{name}=\"{time}\""));
             }
         }
-
         if !options.is_empty() {
             line.push(' ');
             line.push_str(&options.join(","));
         }
 
-        // encode() writes the plain key type. from_string ignores the comment, and a line break in
-        // it would start a new entry.
-        line.push_str(&format!(" {} {}", self.key.key_type.plain, base64::encode(self.key.encode())));
-
-        Ok(line)
+        // encode() uses the plain key type, including ssh-rsa for RSA signature algorithms.
+        let key_type = self.key.key_type.plain;
+        let data = base64::encode(self.key.encode());
+        Ok(format!("{line} {key_type} {data}"))
     }
 }
 
@@ -353,12 +353,6 @@ impl AllowedSigners {
 
 /// OpenSSH's WHITESPACE (misc.h)
 const WHITESPACE: [char; 4] = [' ', '\t', '\r', '\n'];
-
-/// Whether OpenSSH reads `s` back as one item of a comma-separated list. It doesn't escape commas,
-/// a line feed would start a new entry, and it reads a line as a C string.
-fn is_list_item(s: &str) -> bool {
-    !s.is_empty() && !s.contains([',', '\n', '\0'])
-}
 
 /// Split off the first field of a line and skip the whitespace after it. A field ends at
 /// whitespace, or at the closing quote of a quoted section. Returns None if a quote is left open.
@@ -427,14 +421,15 @@ fn split_quoted(s: &str) -> Result<(String, &str)> {
     Err(Error::InvalidAllowedSigner(ParseError::InvalidQuotes))
 }
 
-/// Format a UNIX timestamp as YYYYMMDDHHMMSSZ. Returns None if OpenSSH can't read the timestamp
-/// back, since it rejects the epoch and anything before it, and needs a four-digit year.
+// UTC output needs a four-digit year, even when a local input crosses into the next year.
+const VALID_TIMESTAMPS: std::ops::RangeInclusive<i64> = 1..=253_402_300_799; // 99991231235959Z
+
 fn format_timestamp(timestamp: i64) -> Option<String> {
-    // 99991231235959Z is the last one with a four-digit year
-    if !(1..=253_402_300_799).contains(&timestamp) {
+    if !VALID_TIMESTAMPS.contains(&timestamp) {
         return None;
     }
-    DateTime::from_timestamp(timestamp, 0).map(|datetime| datetime.format("%Y%m%d%H%M%SZ").to_string())
+    let time = Utc.timestamp_opt(timestamp, 0).single()?;
+    Some(time.format("%Y%m%d%H%M%SZ").to_string())
 }
 
 /// Parse a `YYYYMMDD[HHMM[SS]][Z|UTC]` timestamp (suffix case-insensitive) into a UNIX timestamp.
@@ -472,5 +467,5 @@ fn parse_timestamp(s: &str) -> Option<i64> {
         }
     };
 
-    (timestamp > 0).then_some(timestamp)
+    VALID_TIMESTAMPS.contains(&timestamp).then_some(timestamp)
 }
