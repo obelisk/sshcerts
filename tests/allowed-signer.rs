@@ -1,5 +1,5 @@
 use sshcerts::error::Error;
-use sshcerts::ssh::{AllowedSigner, AllowedSignerParsingError as ParseError};
+use sshcerts::ssh::{AllowedSigner, AllowedSignerParsingError as ParseError, AllowedSigners};
 use sshcerts::PublicKey;
 
 const KEY: &str =
@@ -39,6 +39,7 @@ fn parse_allowed_signer() {
 fn parse_quoted_fields_and_comments() {
     for (line, expected) in [
         (format!("alice {KEY}"), signer(&["alice"])),
+        (format!("alice,,bob, {KEY}"), signer(&["alice", "", "bob"])),
         (
             format!(r#""alice smith,bob" {KEY} # "comment"#),
             signer(&["alice smith", "bob"]),
@@ -52,7 +53,7 @@ fn parse_quoted_fields_and_comments() {
             ),
             AllowedSigner {
                 cert_authority: true,
-                namespaces: Some(vec!["git".into(), "#a b".into(), "c\"d".into()]),
+                namespaces: Some(vec!["git".into(), "".into(), "#a b".into(), "c\"d".into()]),
                 ..signer(&["alice"])
             },
         ),
@@ -80,11 +81,12 @@ fn reject_invalid_entries() {
         String::new(),
         format!("# alice {KEY}"),
         format!("\"a b {KEY}"),
-        format!("alice,,bob {KEY}"),
+        format!(r#""" {KEY}"#),
         format!("alice {KEY}\nbob {KEY}"),
         format!("a\0b {KEY}"),
         "alice cert-authority".into(),
         format!("alice ecdsa-sha2-nistp384 {data}"),
+        format!("alice {KEY}AAAA"), // Extra bytes inside the key blob
         format!("alice \"ssh-ed25519\" {data}"),
         format!("alice ssh-ed25519 \"{data}\""),
         format!("alice ssh-ed25519\u{a0}{data} comment"),
@@ -92,6 +94,11 @@ fn reject_invalid_entries() {
     ] {
         assert!(AllowedSigner::from_string(&line).is_err(), "{line:?}");
     }
+
+    assert!(matches!(
+        AllowedSigners::from_string("# comment\n\nalice cert-authority"),
+        Err(Error::InvalidAllowedSigners(ParseError::MissingKey, 3))
+    ));
 }
 
 #[test]
@@ -144,6 +151,7 @@ fn parse_validity_times() {
         ("200001011223z", 946729380),
         ("20000101122345UTC", 946729425),
         ("20000101utc", 946684800),
+        ("20161231235960Z", 1483228800), // OpenSSH carries a leap second into the next minute.
     ] {
         assert_eq!(parse(time).unwrap(), expected, "{time}");
     }
