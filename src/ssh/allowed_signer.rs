@@ -224,6 +224,7 @@ impl AllowedSigner {
         self.validate().map_err(Error::InvalidAllowedSigner)?;
 
         let principals = join_patterns(&self.principals);
+        // Without quotes, a leading `#` starts a comment and whitespace ends the field.
         let mut line = if principals.starts_with('#') || principals.contains(WHITESPACE) {
             format!("\"{principals}\"")
         } else {
