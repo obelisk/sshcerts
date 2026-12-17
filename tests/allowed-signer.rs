@@ -1,5 +1,7 @@
 use sshcerts::error::Error;
-use sshcerts::ssh::{AllowedSigner, AllowedSignerParsingError as ParseError, AllowedSigners};
+use sshcerts::ssh::{
+    AllowedSigner, AllowedSignerParsingError as ParseError, AllowedSigners, KeyType,
+};
 use sshcerts::PublicKey;
 
 const KEY: &str =
@@ -33,6 +35,12 @@ fn parse_allowed_signer() {
         }
     );
     assert_eq!(parsed.key.comment, None);
+    assert_eq!(
+        parsed.to_line().unwrap(),
+        format!(
+            r#"alice,bob cert-authority,namespaces="git,file",valid-after="20240101000000Z",valid-before="20240505123045Z" {KEY}"#
+        )
+    );
 }
 
 #[test]
@@ -40,6 +48,7 @@ fn parse_quoted_fields_and_comments() {
     for (line, expected) in [
         (format!("alice {KEY}"), signer(&["alice"])),
         (format!("alice,,bob, {KEY}"), signer(&["alice", "", "bob"])),
+        (format!("alice,, {KEY}"), signer(&["alice", ""])),
         (
             format!(r#""alice smith,bob" {KEY} # "comment"#),
             signer(&["alice smith", "bob"]),
@@ -69,10 +78,13 @@ fn parse_quoted_fields_and_comments() {
             },
         ),
     ] {
+        let parsed = AllowedSigner::from_string(&line).unwrap();
+        assert_eq!(parsed, expected, "{line}");
+        let written = parsed.to_line().unwrap();
         assert_eq!(
-            AllowedSigner::from_string(&line).unwrap(),
-            expected,
-            "{line}"
+            AllowedSigner::from_string(&written).unwrap(),
+            parsed,
+            "{written}"
         );
     }
 }
@@ -186,5 +198,103 @@ fn parse_validity_times() {
         "19691231Z",
     ] {
         assert!(parse(time).is_err(), "{time}");
+    }
+}
+
+#[test]
+fn write_quoted_patterns() {
+    let mut entry = signer(&["#alice"]);
+    entry.namespaces = Some(vec![r#"a\" b"#.into(), "tail\\".into()]);
+    let line = entry.to_line().unwrap();
+    assert_eq!(
+        line,
+        format!(r##""#alice" namespaces="a\\" b,tail\," {KEY}"##)
+    );
+    assert_eq!(AllowedSigner::from_string(&line).unwrap(), entry);
+}
+
+#[test]
+fn write_plain_key_without_comment() {
+    let mut entry = signer(&["alice"]);
+    entry.key = PublicKey::from_string(include_str!("keys/public/rsa-sha2-512-4096.pub")).unwrap();
+    entry.key.comment = Some(format!("comment\nmallory {KEY}"));
+
+    let line = entry.to_line().unwrap();
+    assert_eq!(
+        line,
+        format!("alice ssh-rsa {}", base64::encode(entry.key.encode()))
+    );
+    assert_eq!(AllowedSigner::from_string(&line).unwrap(), entry);
+}
+
+#[test]
+fn reject_unwritable_entries() {
+    for principals in [&[][..], &[""], &["a,b"], &["a\"b"], &["a\nb"], &["a\0b"]] {
+        assert!(signer(principals).to_line().is_err(), "{principals:?}");
+    }
+    for namespace in ["a,b", "a\nb", "a\0b"] {
+        let mut entry = signer(&["alice"]);
+        entry.namespaces = Some(vec![namespace.into()]);
+        assert!(entry.to_line().is_err(), "{namespace:?}");
+    }
+
+    // A security key needs an application before it can be encoded.
+    let mut entry = signer(&["alice"]);
+    entry.key.key_type = KeyType::from_name("sk-ssh-ed25519@openssh.com").unwrap();
+    assert!(matches!(
+        entry.to_line(),
+        Err(Error::InvalidAllowedSigner(ParseError::InvalidKey))
+    ));
+
+    let mut entry = signer(&["alice"]);
+    for time in [0, 253_402_300_800] {
+        entry.valid_before = Some(time);
+        assert!(entry.to_line().is_err(), "{time}");
+    }
+    entry.valid_before = Some(1);
+    entry.valid_after = Some(1);
+    assert!(matches!(
+        entry.to_line(),
+        Err(Error::InvalidAllowedSigner(ParseError::InvalidTimestamps))
+    ));
+}
+
+#[test]
+fn ssh_keygen_verifies_written_entry() {
+    use std::fs::{self, File};
+    use std::io::{ErrorKind, Write};
+    use std::process::Command;
+
+    let mut entry = signer(&["#alice smith"]);
+    entry.namespaces = Some(vec!["file".into(), "a\"b".into(), "tail\\".into()]);
+    entry.valid_before = Some(1714867200); // 2024-05-05 UTC
+    let line = entry.to_line().unwrap();
+    assert_eq!(AllowedSigner::from_string(&line).unwrap(), entry);
+
+    let path = std::env::temp_dir().join(format!("sshcerts-signers-{}", std::process::id()));
+    // OpenSSH accepts the exact valid-before instant.
+    for (date, allowed) in [("20240505000000Z", true), ("20240505000001Z", false)] {
+        writeln!(File::create_new(&path).unwrap(), "{line}").unwrap();
+        let result = Command::new("ssh-keygen")
+            .args(["-Y", "verify", "-I", "#alice smith", "-n", "file"])
+            .args(["-s", "tests/signatures/ed25519_1_Test.sig", "-f"])
+            .arg(&path)
+            .args(["-O", &format!("verify-time={date}")])
+            .stdin(File::open("tests/messages/Test").unwrap())
+            .output();
+        fs::remove_file(&path).unwrap();
+        let output = match result {
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                eprintln!("Skipping verification because ssh-keygen is unavailable");
+                return;
+            }
+            result => result.unwrap(),
+        };
+        assert_eq!(
+            output.status.success(),
+            allowed,
+            "{date}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 }

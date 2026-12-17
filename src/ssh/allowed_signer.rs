@@ -1,9 +1,9 @@
 use std::fmt;
 use std::path::Path;
 
-use chrono::{Duration, Local, LocalResult, NaiveDate, NaiveDateTime, TimeZone};
+use chrono::{Duration, Local, LocalResult, NaiveDate, NaiveDateTime, TimeZone, Utc};
 
-use super::{KeyType, KeyTypeKind, PublicKey, PublicKeyKind, Reader};
+use super::{Curve, KeyType, KeyTypeKind, PublicKey, PublicKeyKind, Reader};
 use crate::error::Error;
 use AllowedSignerParsingError as ParseError;
 
@@ -81,7 +81,7 @@ impl AllowedSigner {
     /// Parse one allowed signers line. Options form a single comma-separated field
     /// with double-quoted values. Timestamps must be after the Unix epoch.
     /// The key must be a plain public key, even for a certificate authority.
-    /// Text after the key is ignored.
+    /// Text after the key is ignored. Use [`Self::to_line`] to write the entry.
     ///
     /// # Example
     ///
@@ -94,6 +94,8 @@ impl AllowedSigner {
     /// )).unwrap();
     /// assert!(signer.cert_authority);
     /// assert_eq!(signer.principals, ["alice", "bob"]);
+    /// let line = signer.to_line().unwrap();
+    /// assert_eq!(AllowedSigner::from_string(&line).unwrap(), signer);
     /// ```
     pub fn from_string(s: &str) -> crate::Result<Self> {
         Self::parse(s.trim_matches(WHITESPACE)).map_err(Error::InvalidAllowedSigner)
@@ -176,8 +178,17 @@ impl AllowedSigner {
     }
 
     fn validate(&self) -> Result<(), ParseError> {
-        if self.principals.iter().all(String::is_empty) {
+        let invalid_pattern = |s: &String| s.contains([',', '\n', '\0']);
+        let invalid_principal = |p: &String| invalid_pattern(p) || p.contains('"');
+        if self.principals.iter().all(String::is_empty)
+            || self.principals.iter().any(invalid_principal)
+        {
             return Err(ParseError::InvalidPrincipals);
+        }
+        if let Some(namespaces) = &self.namespaces {
+            if namespaces.iter().any(invalid_pattern) {
+                return Err(ParseError::InvalidOption("namespaces".into()));
+            }
         }
         if !valid_key(&self.key) {
             return Err(ParseError::InvalidKey);
@@ -189,33 +200,52 @@ impl AllowedSigner {
         }
         Ok(())
     }
-}
 
-impl fmt::Display for AllowedSigner {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut output = String::new();
+    /// Format one OpenSSH allowed signers entry without a trailing newline.
+    /// Key comments are omitted because they can contain additional lines.
+    ///
+    /// # Errors
+    ///
+    /// Requires a plain public key and at least one nonempty principal. Patterns cannot
+    /// contain commas, line feeds or NULs. Principals also cannot contain double quotes.
+    /// Times must fall after the Unix epoch and before the year 10000 UTC, with
+    /// `valid_after` earlier than `valid_before`.
+    pub fn to_line(&self) -> crate::Result<String> {
+        self.validate().map_err(Error::InvalidAllowedSigner)?;
 
-        output.push_str(&self.principals.join(","));
+        let mut line = format_principals(&self.principals);
+        let options = self.format_options()?;
+        if !options.is_empty() {
+            line.push(' ');
+            line.push_str(&options);
+        }
 
+        // encode() uses the plain key type, including ssh-rsa for RSA signature algorithms.
+        let key_type = self.key.key_type.plain;
+        let data = base64::encode(self.key.encode());
+        Ok(format!("{line} {key_type} {data}"))
+    }
+
+    fn format_options(&self) -> crate::Result<String> {
+        let mut options = Vec::new();
         if self.cert_authority {
-            output.push_str(" cert-authority");
+            options.push("cert-authority".to_string());
         }
-
-        if let Some(ref namespaces) = self.namespaces {
-            output.push_str(&format!(" namespaces={}", namespaces.join(",")));
+        if let Some(namespaces) = &self.namespaces {
+            let value = format_namespaces(namespaces);
+            options.push(format!("namespaces=\"{value}\""));
         }
-
-        if let Some(ref valid_after) = self.valid_after {
-            output.push_str(&format!(" valid-after={}", valid_after));
+        for (name, timestamp) in [
+            ("valid-after", self.valid_after),
+            ("valid-before", self.valid_before),
+        ] {
+            if let Some(timestamp) = timestamp {
+                let time = format_timestamp(timestamp)
+                    .ok_or(Error::InvalidAllowedSigner(ParseError::InvalidTimestamp))?;
+                options.push(format!("{name}=\"{time}\""));
+            }
         }
-
-        if let Some(ref valid_before) = self.valid_before {
-            output.push_str(&format!(" valid-before={}", valid_before));
-        }
-
-        output.push_str(&format!(" {}", self.key));
-
-        write!(f, "{}", output)
+        Ok(options.join(","))
     }
 }
 
@@ -279,6 +309,35 @@ fn patterns(s: &str) -> Vec<String> {
     s.split_terminator(',').map(String::from).collect()
 }
 
+fn join_patterns(patterns: &[String]) -> String {
+    let mut list = patterns.join(",");
+    // An empty final pattern needs its own terminator.
+    if patterns.last().is_some_and(String::is_empty) {
+        list.push(',');
+    }
+    list
+}
+
+fn format_principals(principals: &[String]) -> String {
+    let list = join_patterns(principals);
+    // A leading # starts a comment and whitespace ends an unquoted field.
+    if list.starts_with('#') || list.contains(WHITESPACE) {
+        format!("\"{list}\"")
+    } else {
+        list
+    }
+}
+
+fn format_namespaces(namespaces: &[String]) -> String {
+    let mut list = join_patterns(namespaces).replace('"', "\\\"");
+    // A final backslash would escape the closing quote. A comma terminates
+    // the last pattern without adding another one.
+    if list.ends_with('\\') {
+        list.push(',');
+    }
+    list
+}
+
 /// Read exactly one "keytype base64" pair. Anything after it is a comment.
 fn parse_key(s: &str) -> Option<PublicKey> {
     let mut fields = s.split([' ', '\t']).filter(|f| !f.is_empty());
@@ -301,7 +360,8 @@ fn parse_key(s: &str) -> Option<PublicKey> {
 // Check the shape of the plain key. PublicKey::from_reader also handles keys embedded in certificates.
 fn valid_key(key: &PublicKey) -> bool {
     let kt = &key.key_type;
-    if kt.is_cert {
+    // Callers may construct or edit the public fields before writing.
+    if kt.is_cert || !KeyType::from_name(kt.name).is_ok_and(|known| known == *kt) {
         return false;
     }
     let valid_application = |app: &Option<String>| match app {
@@ -314,7 +374,8 @@ fn valid_key(key: &PublicKey) -> bool {
         }
         (KeyTypeKind::Ecdsa, PublicKeyKind::Ecdsa(k)) => {
             // OpenSSH only accepts uncompressed points on the named curve.
-            kt.name.contains(k.curve.identifier)
+            Curve::from_identifier(k.curve.identifier).is_ok_and(|curve| curve == k.curve)
+                && kt.name.contains(k.curve.identifier)
                 && k.key.first() == Some(&4)
                 && k.key.len() == 1 + 2 * key.bits().div_ceil(8)
                 && valid_application(&k.sk_application)
@@ -376,6 +437,17 @@ fn split_quoted(s: &str) -> Result<(String, &str), ParseError> {
     Ok((value.replace("\\\"", "\""), rest))
 }
 
+// UTC output needs a four-digit year, even when a local input crosses into the next year.
+const VALID_TIMESTAMPS: std::ops::RangeInclusive<i64> = 1..=253_402_300_799; // 99991231235959Z
+
+fn format_timestamp(timestamp: i64) -> Option<String> {
+    if !VALID_TIMESTAMPS.contains(&timestamp) {
+        return None;
+    }
+    let time = Utc.timestamp_opt(timestamp, 0).single()?;
+    Some(time.format("%Y%m%d%H%M%SZ").to_string())
+}
+
 /// Parse a `YYYYMMDD[HHMM[SS]][Z|UTC]` timestamp (suffix case-insensitive) into a UNIX timestamp.
 /// Unsuffixed times are local. OpenSSH uses zero for an unset bound and stores
 /// times as unsigned seconds, so a pre-epoch expiry could become a future date.
@@ -413,5 +485,5 @@ fn parse_timestamp(s: &str) -> Option<i64> {
 
     // Chrono stores :60 in the fraction of :59. OpenSSH carries it into the next minute.
     let timestamp = timestamp + i64::from(s.len() == 14 && s.ends_with("60"));
-    (timestamp > 0).then_some(timestamp)
+    VALID_TIMESTAMPS.contains(&timestamp).then_some(timestamp)
 }
