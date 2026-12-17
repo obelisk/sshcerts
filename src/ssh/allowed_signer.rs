@@ -179,11 +179,9 @@ impl AllowedSigner {
 
     fn validate(&self) -> Result<(), ParseError> {
         let invalid_pattern = |s: &String| s.contains([',', '\n', '\0']);
+        let invalid_principal = |p: &String| invalid_pattern(p) || p.contains('"');
         if self.principals.iter().all(String::is_empty)
-            || self
-                .principals
-                .iter()
-                .any(|p| invalid_pattern(p) || p.contains('"'))
+            || self.principals.iter().any(invalid_principal)
         {
             return Err(ParseError::InvalidPrincipals);
         }
@@ -215,25 +213,26 @@ impl AllowedSigner {
     pub fn to_line(&self) -> crate::Result<String> {
         self.validate().map_err(Error::InvalidAllowedSigner)?;
 
-        let principals = join_patterns(&self.principals);
-        // Without quotes, a leading `#` starts a comment and whitespace ends the field.
-        let mut line = if principals.starts_with('#') || principals.contains(WHITESPACE) {
-            format!("\"{principals}\"")
-        } else {
-            principals
-        };
+        let mut line = format_principals(&self.principals);
+        let options = self.format_options()?;
+        if !options.is_empty() {
+            line.push(' ');
+            line.push_str(&options);
+        }
 
+        // encode() uses the plain key type, including ssh-rsa for RSA signature algorithms.
+        let key_type = self.key.key_type.plain;
+        let data = base64::encode(self.key.encode());
+        Ok(format!("{line} {key_type} {data}"))
+    }
+
+    fn format_options(&self) -> crate::Result<String> {
         let mut options = Vec::new();
         if self.cert_authority {
             options.push("cert-authority".to_string());
         }
         if let Some(namespaces) = &self.namespaces {
-            let mut value = join_patterns(namespaces).replace('"', "\\\"");
-            // A final backslash would escape the closing quote. A trailing comma
-            // terminates the last pattern without adding another one.
-            if value.ends_with('\\') {
-                value.push(',');
-            }
+            let value = format_namespaces(namespaces);
             options.push(format!("namespaces=\"{value}\""));
         }
         for (name, timestamp) in [
@@ -246,15 +245,7 @@ impl AllowedSigner {
                 options.push(format!("{name}=\"{time}\""));
             }
         }
-        if !options.is_empty() {
-            line.push(' ');
-            line.push_str(&options.join(","));
-        }
-
-        // encode() uses the plain key type, including ssh-rsa for RSA signature algorithms.
-        let key_type = self.key.key_type.plain;
-        let data = base64::encode(self.key.encode());
-        Ok(format!("{line} {key_type} {data}"))
+        Ok(options.join(","))
     }
 }
 
@@ -322,6 +313,26 @@ fn join_patterns(patterns: &[String]) -> String {
     let mut list = patterns.join(",");
     // An empty final pattern needs its own terminator.
     if patterns.last().is_some_and(String::is_empty) {
+        list.push(',');
+    }
+    list
+}
+
+fn format_principals(principals: &[String]) -> String {
+    let list = join_patterns(principals);
+    // A leading # starts a comment and whitespace ends an unquoted field.
+    if list.starts_with('#') || list.contains(WHITESPACE) {
+        format!("\"{list}\"")
+    } else {
+        list
+    }
+}
+
+fn format_namespaces(namespaces: &[String]) -> String {
+    let mut list = join_patterns(namespaces).replace('"', "\\\"");
+    // A final backslash would escape the closing quote. A comma terminates
+    // the last pattern without adding another one.
+    if list.ends_with('\\') {
         list.push(',');
     }
     list

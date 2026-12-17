@@ -202,6 +202,18 @@ fn parse_validity_times() {
 }
 
 #[test]
+fn write_quoted_patterns() {
+    let mut entry = signer(&["#alice"]);
+    entry.namespaces = Some(vec![r#"a\" b"#.into(), "tail\\".into()]);
+    let line = entry.to_line().unwrap();
+    assert_eq!(
+        line,
+        format!(r##""#alice" namespaces="a\\" b,tail\," {KEY}"##)
+    );
+    assert_eq!(AllowedSigner::from_string(&line).unwrap(), entry);
+}
+
+#[test]
 fn write_plain_key_without_comment() {
     let mut entry = signer(&["alice"]);
     entry.key = PublicKey::from_string(include_str!("keys/public/rsa-sha2-512-4096.pub")).unwrap();
