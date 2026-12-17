@@ -1,0 +1,21 @@
+[package]
+name = "sshcerts-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+sshcerts = { path = "..", default-features = false }
+
+[workspace]
+
+[[bin]]
+name = "allowed_signer"
+path = "fuzz_targets/allowed_signer.rs"
+test = false
+doc = false
+bench = false

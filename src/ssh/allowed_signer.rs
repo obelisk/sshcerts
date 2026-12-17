@@ -1,22 +1,20 @@
 use std::fmt;
-use std::fs::File;
-use std::io::Read;
 use std::path::Path;
 
-use chrono::prelude::Local;
-use chrono::{Duration, LocalResult, NaiveDate, NaiveDateTime, NaiveTime, TimeZone};
+use chrono::{Duration, Local, LocalResult, NaiveDate, NaiveDateTime, TimeZone};
 
-use super::pubkey::PublicKey;
-use crate::{error::Error, Result};
+use super::{KeyType, KeyTypeKind, PublicKey, PublicKeyKind, Reader};
+use crate::error::Error;
+use AllowedSignerParsingError as ParseError;
 
-/// A type to represent the different kinds of errors.
+/// Errors in an OpenSSH allowed signers entry.
 #[derive(Debug)]
 pub enum AllowedSignerParsingError {
-    /// Parsing failed because of double quotes
+    /// Unmatched or missing double quotes
     InvalidQuotes,
-    /// Parsing failed because principals was missing
+    /// Missing principals field
     MissingPrincipals,
-    /// Principals is invalid
+    /// Invalid principal list
     InvalidPrincipals,
     /// Public key data is missing
     MissingKey,
@@ -30,33 +28,33 @@ pub enum AllowedSignerParsingError {
     InvalidTimestamp,
     /// valid-before and valid-after are conflicting
     InvalidTimestamps,
-    /// Unexpected end of allowed signer
+    /// A line feed or NUL interrupted the entry
     UnexpectedEnd,
 }
 
 impl fmt::Display for AllowedSignerParsingError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            AllowedSignerParsingError::InvalidQuotes => write!(f, "error parsing quotes"),
-            AllowedSignerParsingError::MissingPrincipals => write!(f, "missing principals"),
-            AllowedSignerParsingError::InvalidPrincipals => write!(f, "invalid principals"),
-            AllowedSignerParsingError::MissingKey => write!(f, "missing public key data"),
-            AllowedSignerParsingError::DuplicateOptions(ref v) => write!(f, "option {} specified more than once", v),
-            AllowedSignerParsingError::InvalidOption(ref v) => write!(f, "invalid option {}", v),
-            AllowedSignerParsingError::InvalidKey => write!(f, "invalid public key"),
-            AllowedSignerParsingError::InvalidTimestamp => write!(f, "invalid timestamp"),
-            AllowedSignerParsingError::InvalidTimestamps => write!(f, "conflicting valid-before and valid-after options"),
-            AllowedSignerParsingError::UnexpectedEnd => write!(f, "unexpected data at the end"),
+            Self::InvalidQuotes => write!(f, "error parsing quotes"),
+            Self::MissingPrincipals => write!(f, "missing principals"),
+            Self::InvalidPrincipals => write!(f, "invalid principals"),
+            Self::MissingKey => write!(f, "missing public key data"),
+            Self::DuplicateOptions(name) => write!(f, "option {name} specified more than once"),
+            Self::InvalidOption(name) => write!(f, "invalid option {name}"),
+            Self::InvalidKey => write!(f, "invalid public key"),
+            Self::InvalidTimestamp => write!(f, "invalid timestamp"),
+            Self::InvalidTimestamps => {
+                write!(f, "conflicting valid-before and valid-after options")
+            }
+            Self::UnexpectedEnd => write!(f, "unexpected line feed or NUL"),
         }
     }
 }
 
-/// A type which represents an allowed signer entry.
-/// Please refer to [ssh-keygen-1.ALLOWED_SIGNERS] for more details about the format.
-/// [ssh-keygen-1.ALLOWED_SIGNERS]: https://man.openbsd.org/ssh-keygen.1#ALLOWED_SIGNERS
+/// One entry in an [OpenSSH allowed signers file](https://man.openbsd.org/ssh-keygen.1#ALLOWED_SIGNERS).
 #[derive(Debug, PartialEq, Eq)]
 pub struct AllowedSigner {
-    /// A list of principals, each in the format USER@DOMAIN.
+    /// Principal patterns, such as `user@example.com` or `*@example.com`.
     pub principals: Vec<String>,
 
     /// Indicates that this key is accepted as a CA.
@@ -75,133 +73,121 @@ pub struct AllowedSigner {
     pub key: PublicKey,
 }
 
-/// A type which represents a collection of allowed signer entries.
-/// Please refer to [ssh-keygen-1.ALLOWED_SIGNERS] for more details about the format.
-/// [ssh-keygen-1.ALLOWED_SIGNERS]: https://man.openbsd.org/ssh-keygen.1#ALLOWED_SIGNERS
+/// A collection of [`AllowedSigner`] entries, one per line.
 #[derive(Debug, PartialEq, Eq)]
 pub struct AllowedSigners(pub Vec<AllowedSigner>);
 
 impl AllowedSigner {
-    /// Parse an allowed signer entry from a given string.
+    /// Parse one allowed signers line. Options form a single comma-separated field
+    /// with double-quoted values. Timestamps must be after the Unix epoch.
+    /// The key must be a plain public key, even for a certificate authority.
+    /// Text after the key is ignored.
     ///
     /// # Example
     ///
     /// ```rust
     /// use sshcerts::ssh::AllowedSigner;
     ///
-    /// let allowed_signer = AllowedSigner::from_string(concat!(
-    ///     "user@domain.tld ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBGJe",
-    ///     "+IDGRhlQdDp+/AIsTXGaVhWaQUbHJwqLDlQIh7V4xatO6E/4Uva+f70WzxgM7xHPGUqafqNAcxxVBP4jkx3HVDRSr7C3",
-    ///     "NVBpr0ZaKXu/hFiCo/4kry4H5MGMEvKATA=="
+    /// let signer = AllowedSigner::from_string(concat!(
+    ///     r#"alice,bob cert-authority,namespaces="git,file" "#,
+    ///     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDO0VQD9TIdICZLWFWwtf7s8/aENve8twGTEmNV0myh5"
     /// )).unwrap();
-    /// println!("{:?}", allowed_signer);
+    /// assert!(signer.cert_authority);
+    /// assert_eq!(signer.principals, ["alice", "bob"]);
     /// ```
-    pub fn from_string(s: &str) -> Result<AllowedSigner> {
-        let mut tokenizer = AllowedSignerSplitter::new(s);
+    pub fn from_string(s: &str) -> crate::Result<Self> {
+        Self::parse(s.trim_matches(WHITESPACE)).map_err(Error::InvalidAllowedSigner)
+    }
 
-        let principals = tokenizer.next(true)?
-            .ok_or(Error::InvalidAllowedSigner(AllowedSignerParsingError::MissingPrincipals))?;
-        let principals = principals.trim_matches('"');
-        let principals: Vec<String> = principals.split(',')
-            .map(|s| s.to_string())
-            .collect();
-        if principals.iter().any(|p| p.is_empty()) {
-            return Err(Error::InvalidAllowedSigner(AllowedSignerParsingError::InvalidPrincipals));
+    fn parse(line: &str) -> Result<Self, ParseError> {
+        if line.is_empty() || line.starts_with('#') {
+            return Err(ParseError::MissingPrincipals);
+        }
+        if line.contains(['\n', '\0']) {
+            return Err(ParseError::UnexpectedEnd);
         }
 
-        let mut cert_authority = false;
-        let mut namespaces = None;
-        let mut valid_after = None;
-        let mut valid_before = None;
+        let (principals, rest) = parse_principals(line)?;
+        let (options, key) = parse_options_and_key(rest.trim_start_matches(WHITESPACE))?;
 
-        let kt = loop {
-            let option = tokenizer.next(false)?
-                .ok_or(Error::InvalidAllowedSigner(AllowedSignerParsingError::MissingKey))?;
-
-            let (option_key, option_value) = match option.split_once('=') {
-                Some(v) => v,
-                None => (option.as_str(), ""),
-            };
-            let option_value = option_value.trim_matches('"');
-            if option_value.contains("\"") {
-                return Err(Error::InvalidAllowedSigner(AllowedSignerParsingError::InvalidQuotes));
-            }
-
-            match option_key.to_lowercase().as_str() {
-                "cert-authority" => cert_authority = true,
-                "namespaces" => {
-                    if namespaces.is_some() {
-                        return Err(
-                            Error::InvalidAllowedSigner(AllowedSignerParsingError::DuplicateOptions("namespaces".to_string()))
-                        );
-                    }
-
-                    let namespaces_value: Vec<&str> = option_value.split(',')
-                        .filter(|e| !e.is_empty())
-                        .collect();
-                    namespaces = Some(
-                        namespaces_value.iter()
-                            .map(|s| s.to_string())
-                            .collect()
-                    );
-                },
-                "valid-after" => {
-                    if valid_after.is_some() {
-                        return Err(
-                            Error::InvalidAllowedSigner(AllowedSignerParsingError::DuplicateOptions("valid-after".to_string()))
-                        );
-                    }
-                    valid_after = Some(parse_timestamp(option_value)
-                        .map_err(
-                            |_| Error::InvalidAllowedSigner(AllowedSignerParsingError::InvalidOption("valid-after".to_string())))?
-                        );
-                },
-                "valid-before" => {
-                    if valid_before.is_some() {
-                        return Err(
-                            Error::InvalidAllowedSigner(AllowedSignerParsingError::DuplicateOptions("valid-before".to_string()))
-                        );
-                    }
-                    valid_before = Some(parse_timestamp(option_value)
-                        .map_err(
-                            |_| Error::InvalidAllowedSigner(AllowedSignerParsingError::InvalidOption("valid-before".to_string())))?
-                        );
-                },
-                // If option_key does not match any valid option, we test if it's the key data
-                _ => break option,
-            };
-        };
-
-        let key_data = tokenizer.next(false)?
-            .ok_or(Error::InvalidAllowedSigner(AllowedSignerParsingError::InvalidKey))?;
-
-        let key = PublicKey::from_string(format!("{} {}", kt, key_data).as_str())
-            .map_err(|_| Error::InvalidAllowedSigner(AllowedSignerParsingError::InvalidKey))?;
-
-        // Timestamp sanity check
-        if let (Some(valid_before), Some(valid_after)) = (&valid_before, &valid_after) {
-            if valid_before <= valid_after {
-                return Err(
-                    Error::InvalidAllowedSigner(AllowedSignerParsingError::InvalidTimestamps),
-                );
-            }
-        }
-
-        // After key data, there must be only comment or nothing
-        if !tokenizer.is_empty_after_trim() {
-            return Err(
-                Error::InvalidAllowedSigner(AllowedSignerParsingError::UnexpectedEnd),
-            );
-        }
-
-        Ok(AllowedSigner{
+        let mut signer = Self {
             principals,
-            cert_authority,
-            namespaces,
-            valid_after,
-            valid_before,
+            cert_authority: false,
+            namespaces: None,
+            valid_after: None,
+            valid_before: None,
             key,
-        })
+        };
+        signer.parse_options(options)?;
+        signer.validate()?;
+        Ok(signer)
+    }
+
+    fn parse_options(&mut self, mut options: &str) -> Result<(), ParseError> {
+        while !options.is_empty() {
+            let (name, rest) = split_before(options, |c| matches!(c, '=' | ','));
+            let name = name.to_ascii_lowercase();
+            let (value, rest) = match rest.strip_prefix('=') {
+                Some(quoted) => {
+                    let (value, rest) = split_quoted(quoted)?;
+                    (Some(value), rest)
+                }
+                None => (None, rest),
+            };
+
+            self.apply_option(&name, value.as_deref())?;
+
+            if rest.is_empty() {
+                break;
+            }
+            options = rest
+                .strip_prefix(',')
+                .filter(|s| !s.is_empty())
+                .ok_or(ParseError::InvalidOption(name))?;
+        }
+        Ok(())
+    }
+
+    fn apply_option(&mut self, name: &str, value: Option<&str>) -> Result<(), ParseError> {
+        match (name, value) {
+            // OpenSSH skips empty options between commas.
+            ("", None) => {}
+            ("cert-authority", None) => self.cert_authority = true,
+            ("namespaces", Some(value)) => {
+                if self.namespaces.is_some() {
+                    return Err(ParseError::DuplicateOptions(name.to_owned()));
+                }
+                self.namespaces = Some(patterns(value));
+            }
+            ("valid-after" | "valid-before", Some(value)) => {
+                let timestamp = if name == "valid-after" {
+                    &mut self.valid_after
+                } else {
+                    &mut self.valid_before
+                };
+                if timestamp.is_some() {
+                    return Err(ParseError::DuplicateOptions(name.to_owned()));
+                }
+                *timestamp = Some(parse_timestamp(value).ok_or(ParseError::InvalidTimestamp)?);
+            }
+            _ => return Err(ParseError::InvalidOption(name.to_owned())),
+        }
+        Ok(())
+    }
+
+    fn validate(&self) -> Result<(), ParseError> {
+        if self.principals.iter().all(String::is_empty) {
+            return Err(ParseError::InvalidPrincipals);
+        }
+        if !valid_key(&self.key) {
+            return Err(ParseError::InvalidKey);
+        }
+        if let (Some(after), Some(before)) = (self.valid_after, self.valid_before) {
+            if after >= before {
+                return Err(ParseError::InvalidTimestamps);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -210,7 +196,7 @@ impl fmt::Display for AllowedSigner {
         let mut output = String::new();
 
         output.push_str(&self.principals.join(","));
-        
+
         if self.cert_authority {
             output.push_str(" cert-authority");
         }
@@ -234,243 +220,198 @@ impl fmt::Display for AllowedSigner {
 }
 
 impl AllowedSigners {
-    /// Reads AllowedSigners from a given path.
-    ///
-    /// # Example
-    ///
-    /// ```rust
-    /// use sshcerts::ssh::AllowedSigners;
-    /// fn example() {
-    ///     let allowed_signers = AllowedSigners::from_path("/path/to/allowed_signers").unwrap();
-    ///     println!("{:?}", allowed_signers);
-    /// }
-    /// ```
-    pub fn from_path<P: AsRef<Path>>(path: P) -> Result<AllowedSigners> {
-        let mut contents = String::new();
-        File::open(path)?.read_to_string(&mut contents)?;
-
-        AllowedSigners::from_string(&contents)
+    /// Read an allowed signers file.
+    pub fn from_path<P: AsRef<Path>>(path: P) -> crate::Result<Self> {
+        Self::from_string(&std::fs::read_to_string(path)?)
     }
 
-    /// Parse a collection of allowed signers from a given string.
+    /// Parse a file, skipping blank lines and comments. Errors use one-based line numbers.
     ///
     /// # Example
     ///
     /// ```rust
     /// use sshcerts::ssh::AllowedSigners;
     ///
-    /// let allowed_signers = AllowedSigners::from_string(concat!(
-    ///     "user@domain.tld ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBGJe",
-    ///     "+IDGRhlQdDp+/AIsTXGaVhWaQUbHJwqLDlQIh7V4xatO6E/4Uva+f70WzxgM7xHPGUqafqNAcxxVBP4jkx3HVDRSr7C3",
-    ///     "NVBpr0ZaKXu/hFiCo/4kry4H5MGMEvKATA==\n",
-    ///     "user@domain.tld ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBGJe",
-    ///     "+IDGRhlQdDp+/AIsTXGaVhWaQUbHJwqLDlQIh7V4xatO6E/4Uva+f70WzxgM7xHPGUqafqNAcxxVBP4jkx3HVDRSr7C3",
-    ///     "NVBpr0ZaKXu/hFiCo/4kry4H5MGMEvKATA==\n"
+    /// let signers = AllowedSigners::from_string(concat!(
+    ///     "# Release signers\n",
+    ///     "alice ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDO0VQD9TIdICZLWFWwtf7s8/aENve8twGTEmNV0myh5\n",
     /// )).unwrap();
-    /// println!("{:?}", allowed_signers);
+    /// assert_eq!(signers.0[0].principals, ["alice"]);
     /// ```
-    pub fn from_string(s: &str) -> Result<AllowedSigners> {
-        let mut allowed_signers = Vec::new();
-
-        for (line_number, line) in s.lines().enumerate() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with("#") {
+    pub fn from_string(s: &str) -> crate::Result<Self> {
+        let mut signers = Vec::new();
+        for (index, line) in s.lines().enumerate() {
+            let line = line.trim_matches(WHITESPACE);
+            if line.is_empty() || line.starts_with('#') {
                 continue;
             }
-            let allowed_signer = match AllowedSigner::from_string(line) {
-                Ok(v) => v,
-                Err(Error::InvalidAllowedSigner(e)) => {
-                    return Err(Error::InvalidAllowedSigners(e, line_number));
-                },
-                Err(_) => {
-                    return Err(Error::ParsingError);
-                },
+            let signer = AllowedSigner::parse(line)
+                .map_err(|e| Error::InvalidAllowedSigners(e, index + 1))?;
+            signers.push(signer);
+        }
+        Ok(Self(signers))
+    }
+}
+
+/// OpenSSH's WHITESPACE (misc.h)
+const WHITESPACE: [char; 4] = [' ', '\t', '\r', '\n'];
+
+/// Keep the delimiter at the start of the remainder so the caller can decide how to parse it.
+fn split_before(s: &str, delimiter: impl Fn(char) -> bool) -> (&str, &str) {
+    s.split_at(s.find(delimiter).unwrap_or(s.len()))
+}
+
+/// OpenSSH allows a quoted suffix in the first field. Its closing quote ends the field.
+fn parse_principals(line: &str) -> Result<(Vec<String>, &str), ParseError> {
+    let (prefix, rest) = split_before(line, |c| WHITESPACE.contains(&c) || c == '"');
+    let Some(quoted) = rest.strip_prefix('"') else {
+        return Ok((patterns(prefix), rest));
+    };
+
+    let (suffix, rest) = quoted.split_once('"').ok_or(ParseError::InvalidQuotes)?;
+    let principals = patterns(&format!("{prefix}{suffix}"));
+    Ok((principals, rest))
+}
+
+// OpenSSH's match_pattern_list() visits empty patterns between commas, but a final
+// comma only terminates the previous pattern.
+fn patterns(s: &str) -> Vec<String> {
+    s.split_terminator(',').map(String::from).collect()
+}
+
+/// Read exactly one "keytype base64" pair. Anything after it is a comment.
+fn parse_key(s: &str) -> Option<PublicKey> {
+    let mut fields = s.split([' ', '\t']).filter(|f| !f.is_empty());
+    let key_type = KeyType::from_name(fields.next()?).ok()?;
+    let data = fields.next()?;
+    // OpenSSH requires complete, padded base64 groups.
+    if key_type.is_cert || data.len() % 4 != 0 {
+        return None;
+    }
+
+    let blob = base64::decode(data).ok()?;
+    let mut reader = Reader::new(&blob);
+    let name = reader.read_string().ok()?;
+    let key = PublicKey::from_reader(&name, &mut reader).ok()?;
+    // RSA signature algorithm names can differ, but the underlying key type
+    // must agree and the whole blob must belong to this key.
+    (key_type.plain == key.key_type.plain && reader.get_offset() == blob.len()).then_some(key)
+}
+
+// Check the shape of the plain key. PublicKey::from_reader also handles keys embedded in certificates.
+fn valid_key(key: &PublicKey) -> bool {
+    let kt = &key.key_type;
+    if kt.is_cert {
+        return false;
+    }
+    let valid_application = |app: &Option<String>| match app {
+        Some(app) => kt.is_sk && !app.contains('\0'),
+        None => !kt.is_sk,
+    };
+    match (&kt.kind, &key.kind) {
+        (KeyTypeKind::Ed25519, PublicKeyKind::Ed25519(k)) => {
+            k.key.len() == 32 && valid_application(&k.sk_application)
+        }
+        (KeyTypeKind::Ecdsa, PublicKeyKind::Ecdsa(k)) => {
+            // OpenSSH only accepts uncompressed points on the named curve.
+            kt.name.contains(k.curve.identifier)
+                && k.key.first() == Some(&4)
+                && k.key.len() == 1 + 2 * key.bits().div_ceil(8)
+                && valid_application(&k.sk_application)
+        }
+        (KeyTypeKind::Rsa, PublicKeyKind::Rsa(k)) => {
+            // OpenSSH requires a modulus of at least 1024 bits.
+            let Some(&first) = k.n.first() else {
+                return false;
             };
-            allowed_signers.push(allowed_signer);
+            !k.e.is_empty() && first != 0 && key.bits() - first.leading_zeros() as usize >= 1024
         }
-
-        Ok(AllowedSigners(allowed_signers))
+        _ => false,
     }
 }
 
-/// A type used to split the allowed signer segments, abstracting out the handling of double quotes.
-/// The splitter is highly aware of the allowed_signer format and will catch certain invalid
-/// formats.
-///
-/// For example: "principals   option1=\"value1   value2\" option2 option3=value kt key_data" is split into
-/// ["principals", "option1=\"value1   value2\"", "option2", "option3=value", "kt", "key_data"]
-struct AllowedSignerSplitter {
-    /// A buffer of remaining tokens in reverse order.
-    buffer: Vec<String>,
+/// OpenSSH tries a key first, then allows one options field before the key.
+fn parse_options_and_key(s: &str) -> Result<(&str, PublicKey), ParseError> {
+    if let Some(key) = parse_key(s) {
+        return Ok(("", key));
+    }
+
+    let (options, key) = split_options(s)?;
+    let key = parse_key(key).ok_or(ParseError::InvalidKey)?;
+    Ok((options, key))
 }
 
-impl AllowedSignerSplitter {
-    /// Split the string by delimiters but keep the delimiters.
-    fn new(s: &str) -> Self {
-        let mut buffer = Vec::new();
-        let mut last = 0;
-
-        for (index, matched) in s.match_indices([' ', '"', '#']) {
-            // Push the new text before the delimiter
-            if last != index {
-                buffer.push(s[last..index].to_owned());
-            }
-            // Push the delimiter
-            buffer.push(matched.to_owned());
-            last = index + matched.len();
+/// A space or tab separates the options from the key unless it is inside a quoted value.
+fn split_options(s: &str) -> Result<(&str, &str), ParseError> {
+    let mut quoted = false;
+    let mut is_quote = unescaped_quote();
+    let fields = s.split_once(|c| {
+        if is_quote(c) {
+            quoted = !quoted;
         }
-
-        // Push the remaining text
-        if last < s.len() {
-            buffer.push(s[last..].to_owned());
-        }
-
-        // We parse from left to right so reversing allow us to use Vec's last() and pop()
-        buffer.reverse();
-
-        Self { buffer }
+        !quoted && matches!(c, ' ' | '\t')
+    });
+    if quoted {
+        return Err(ParseError::InvalidQuotes);
     }
 
-    fn is_empty_after_trim(&mut self) -> bool {
-        self.trim();
-        return self.buffer.is_empty();
-    }
+    fields.ok_or(ParseError::MissingKey)
+}
 
-    /// Get the next part that is not an option (principals, key)
-    /// If opening_quotes_allowed is set to false, we reject the next token if it starts with ".
-    fn next(&mut self, opening_quotes_allowed: bool) -> Result<Option<String>> {
-        if self.is_empty_after_trim() {
-            return Ok(None);
-        }
-
-        // If the next token starts with a double quote, then the closing double quote is also
-        // the end of the token
-        if self.buffer[0] == "\"" {
-            if opening_quotes_allowed {
-                return self.split_quote().map(|v| Some(v));
-            } else {
-                return Err(Error::InvalidAllowedSigner(AllowedSignerParsingError::InvalidQuotes));
-            }
-        }
-
-        // If the next token doesn't start with a double quote, the token can represent an option.
-        // Only an option token can contain double quotes in the middle (e.g. a="b c").
-        // If we don't see any double quote in the token, we greedily parse the token until the
-        // next whitespace.
-        let mut s = String::new();
-        while let Some(last) = self.buffer.pop() {
-            if [" ", "\"", "#"].contains(&last.as_str()) {
-                self.buffer.push(last);
-                break;
-            }
-
-            s.push_str(&last);
-        }
-
-        // This should only apply to options
-        if let Some(last) = self.buffer.last() {
-            if last == "\"" {
-                s.push_str(self.split_quote()?.as_str());
-
-                // After the double quotes in the option token, there can only be nothing, a
-                // whitespace, or a pound
-                if let Some(last) = self.buffer.last() {
-                    if ![" ", "#"].contains(&last.as_str()) {
-                        return Err(Error::InvalidAllowedSigner(AllowedSignerParsingError::InvalidQuotes));
-                    }
-                }
-            }
-        }
-
-        Ok(Some(s))
-    }
-
-    /// Trim comment and whitespaces
-    fn trim(&mut self) {
-        while let Some(last) = self.buffer.last(){
-            match last.as_str() {
-                " " => {
-                    self.buffer.pop();
-                },
-                // Comment detected
-                "#" => {
-                    self.buffer.clear()
-                },
-                _ => break,
-            };
-        }
-    }
-
-    /// Extract content inside the double quotes.
-    /// This function assumes buffer starst with a ".
-    fn split_quote(&mut self) -> Result<String> {
-        match self.buffer.pop() {
-            Some(v) => {
-                if v != "\"" {
-                    return Err(Error::InvalidAllowedSigner(AllowedSignerParsingError::InvalidQuotes));
-                }
-            },
-            None => return Err(Error::InvalidAllowedSigner(AllowedSignerParsingError::InvalidQuotes)),
-        }
-
-        let mut s = String::from("\"");
-        loop {
-            let token = self.buffer.pop()
-                .ok_or(Error::InvalidAllowedSigner(AllowedSignerParsingError::InvalidQuotes))?;
-            s.push_str(&token);
-            if token == "\"" {
-                break;
-            }
-        }
-
-        Ok(s)
+/// Only a backslash immediately before a quote escapes it, even after another backslash.
+fn unescaped_quote() -> impl FnMut(char) -> bool {
+    let mut backslash = false;
+    move |c| {
+        let is_quote = c == '"' && !backslash;
+        backslash = c == '\\';
+        is_quote
     }
 }
 
-/// Parse a string into a u64 representing a timestamp.
-/// The timestamp has format YYYYMMDD[HHMM[SS]][Z]
-/// The timestamp can be enclosed by quotation marks.
-fn parse_timestamp(s: &str) -> Result<i64> {
-    let mut s = s.trim_matches('"');
-    let is_utc = s.ends_with('Z');
-    if s.len() % 2 == 1 && !is_utc {
-        return Err(Error::InvalidAllowedSigner(AllowedSignerParsingError::InvalidTimestamp));
-    }
-    if is_utc {
-        s = s.trim_end_matches('Z');
+fn split_quoted(s: &str) -> Result<(String, &str), ParseError> {
+    let quoted = s.strip_prefix('"').ok_or(ParseError::InvalidQuotes)?;
+    let (value, rest) = quoted
+        .split_once(unescaped_quote())
+        .ok_or(ParseError::InvalidQuotes)?;
+    Ok((value.replace("\\\"", "\""), rest))
+}
+
+/// Parse a `YYYYMMDD[HHMM[SS]][Z|UTC]` timestamp (suffix case-insensitive) into a UNIX timestamp.
+/// Unsuffixed times are local. OpenSSH uses zero for an unset bound and stores
+/// times as unsigned seconds, so a pre-epoch expiry could become a future date.
+fn parse_timestamp(s: &str) -> Option<i64> {
+    let s = s.to_ascii_lowercase();
+    let (s, is_utc) = match s.strip_suffix('z').or_else(|| s.strip_suffix("utc")) {
+        Some(s) => (s, true),
+        None => (s.as_str(), false),
+    };
+    if !s.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
     }
     let datetime = match s.len() {
-        8 => {
-            let date = NaiveDate::parse_from_str(s, "%Y%m%d")
-                .map_err(|_| Error::InvalidAllowedSigner(AllowedSignerParsingError::InvalidTimestamp))?;
-            date.and_time(NaiveTime::from_hms_opt(0, 0, 0).expect("initializing NaiveTime from constants should not fail"))
-        },
-        12 => {
-            NaiveDateTime::parse_from_str(s, "%Y%m%d%H%M")
-                .map_err(|_| Error::InvalidAllowedSigner(AllowedSignerParsingError::InvalidTimestamp))?
-        },
-        14 => {
-            NaiveDateTime::parse_from_str(s, "%Y%m%d%H%M%S")
-                .map_err(|_| Error::InvalidAllowedSigner(AllowedSignerParsingError::InvalidTimestamp))?
-        },
-        _ => return Err(Error::InvalidAllowedSigner(AllowedSignerParsingError::InvalidTimestamp)),
+        8 => NaiveDate::parse_from_str(s, "%Y%m%d")
+            .ok()?
+            .and_hms_opt(0, 0, 0)?,
+        12 => NaiveDateTime::parse_from_str(s, "%Y%m%d%H%M").ok()?,
+        14 => NaiveDateTime::parse_from_str(s, "%Y%m%d%H%M%S").ok()?,
+        _ => return None,
     };
 
     let timestamp = if is_utc {
-        datetime.and_utc()
-            .timestamp()
+        datetime.and_utc().timestamp()
     } else {
-        // Match OpenSSH, which lets mktime resolve DST edge cases.
+        // Use the earlier instant in a DST overlap and the pre-gap offset for a skipped time.
         match datetime.and_local_timezone(Local) {
             LocalResult::Single(dt) => dt.timestamp(),
             LocalResult::Ambiguous(a, b) => a.timestamp().min(b.timestamp()),
-            // The time falls in a DST gap. Like mktime, use the offset from before the gap.
             LocalResult::None => {
                 let before = Local.offset_from_utc_datetime(&(datetime - Duration::days(1)));
                 datetime.and_utc().timestamp() - i64::from(before.local_minus_utc())
-            },
+            }
         }
     };
 
-    Ok(timestamp)
+    // Chrono stores :60 in the fraction of :59. OpenSSH carries it into the next minute.
+    let timestamp = timestamp + i64::from(s.len() == 14 && s.ends_with("60"));
+    (timestamp > 0).then_some(timestamp)
 }
