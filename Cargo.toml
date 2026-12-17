@@ -139,7 +139,7 @@ required-features = ["encrypted-keys", "rsa-signing"]
 [[test]]
 name = "fido-lite"
 path = "tests/fido-lite.rs"
-required-features = ["fido-support-mozilla"]
+required-features = ["fido-lite"]
 
 [[test]]
 name = "yubikey-lite"

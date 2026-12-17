@@ -7,6 +7,7 @@
 //! - RSA
 //! - ECDSA
 //! - ED25519
+//! - FIDO security keys (ECDSA P-256, ECDSA P-384 and Ed25519)
 //!
 //! The following OpenSSH certificate types are supported.
 //!
@@ -14,6 +15,9 @@
 //! - ecdsa-sha2-nistp256-cert-v01@openssh.com
 //! - ecdsa-sha2-nistp384-cert-v01@openssh.com
 //! - ssh-ed25519-cert-v01@openssh.com
+//! - sk-ecdsa-sha2-nistp256-cert-v01@openssh.com
+//! - sk-ecdsa-sha2-nistp384-cert-v01@openssh.com
+//! - sk-ssh-ed25519-cert-v01@openssh.com
 //!
 //! ### Why no ecdsa-sha2-nistp521-cert-v01@openssh.com?
 //! That curve is not supported on a standard yubikey nor in `ring`. This

@@ -242,22 +242,34 @@ impl KeyType {
                 is_sk: true,
                 kind: KeyTypeKind::Ecdsa,
             },
+            "sk-ecdsa-sha2-nistp384@openssh.com" => KeyType {
+                name: "sk-ecdsa-sha2-nistp384@openssh.com",
+                plain: "sk-ecdsa-sha2-nistp384@openssh.com",
+                short_name: "ECDSA384-SK",
+                is_cert: false,
+                is_sk: true,
+                kind: KeyTypeKind::Ecdsa,
+            },
+            "sk-ecdsa-sha2-nistp384-cert-v01@openssh.com" => KeyType {
+                name: "sk-ecdsa-sha2-nistp384-cert-v01@openssh.com",
+                plain: "sk-ecdsa-sha2-nistp384@openssh.com",
+                short_name: "ECDSA384-SK-CERT",
+                is_cert: true,
+                is_sk: true,
+                kind: KeyTypeKind::Ecdsa,
+            },
             _ => return Err(Error::UnknownKeyType(name.to_string())),
         };
         Ok(kt)
     }
 
-    /// The SK types change the convention of plain vs name. So this provides
-    /// an easy way to convert a name into the certificate version of it.
+    /// Return the OpenSSH certificate name for this key type.
     pub fn as_cert_name(&self) -> String {
-        if !self.is_sk {
-            format!("{}-cert-v01@openssh.com", &self.plain)
-        } else {
-            format!(
-                "{}-cert-v01@openssh.com",
-                &self.plain[..self.plain.len() - 12]
-            )
-        }
+        let name = self
+            .plain
+            .strip_suffix("@openssh.com")
+            .unwrap_or(self.plain);
+        format!("{name}-cert-v01@openssh.com")
     }
 
     /// A function that just wraps access to the member to match the cert one

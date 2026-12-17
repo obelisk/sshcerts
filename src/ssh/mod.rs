@@ -24,9 +24,11 @@ pub trait SSHCertificateSigner {
     fn sign(&self, buffer: &[u8]) -> Option<Vec<u8>>;
 }
 
-pub use self::allowed_signer::{AllowedSigner, AllowedSigners, AllowedSignerParsingError};
+pub use self::allowed_signer::{AllowedSigner, AllowedSignerParsingError, AllowedSigners};
 pub use self::cert::{CertType, Certificate};
 pub use self::keytype::{Curve, CurveKind, KeyType, KeyTypeKind};
+#[cfg(any(feature = "fido-support", feature = "fido-support-mozilla"))]
+pub(crate) use self::privkey::SSH_SK_USER_PRESENCE_REQD;
 pub use self::privkey::{
     EcdsaPrivateKey, EcdsaSkPrivateKey, Ed25519PrivateKey, Ed25519SkPrivateKey, PrivateKey,
     PrivateKeyKind, RsaPrivateKey, TouchRequirement,
