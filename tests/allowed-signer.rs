@@ -46,6 +46,10 @@ fn parse_quoted_fields_and_comments() {
         ),
         // OpenSSH's strdelimw() lets a quoted section start inside the field.
         (format!(r#"a"b c" {KEY}"#), signer(&["ab c"])),
+        // The closing quote ends the field even without a separator.
+        (format!(r#"zo"ë smith"{KEY}"#), signer(&["zoë smith"])),
+        // A quote in the key comment doesn't belong to the principals field.
+        (format!(r#"alice {KEY} "unfinished"#), signer(&["alice"])),
         (
             format!(
                 "alice \t ,,CERT-AUTHORITY,,Namespaces=\"git,,#a b,c\\\"d\"\t{}",

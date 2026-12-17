@@ -107,8 +107,8 @@ impl AllowedSigner {
             return Err(ParseError::UnexpectedEnd);
         }
 
-        let (principals, rest) = split_principals(line).ok_or(ParseError::InvalidQuotes)?;
-        let principals = patterns(&principals);
+        let (principals, rest) = parse_principals(line)?;
+        let rest = rest.trim_start_matches(WHITESPACE);
 
         // OpenSSH tries a key first, then allows one options field before the key.
         let (options, key) = match parse_key(rest) {
@@ -137,40 +137,17 @@ impl AllowedSigner {
 
     fn parse_options(&mut self, mut options: &str) -> Result<(), ParseError> {
         while !options.is_empty() {
-            let end = options.find(['=', ',']).unwrap_or(options.len());
-            let (name, mut rest) = options.split_at(end);
+            let (name, rest) = split_before(options, |c| matches!(c, '=' | ','));
             let name = name.to_ascii_lowercase();
-            let value = if let Some(quoted) = rest.strip_prefix('=') {
-                let (value, tail) = split_quoted(quoted)?;
-                rest = tail;
-                Some(value)
-            } else {
-                None
+            let (value, rest) = match rest.strip_prefix('=') {
+                Some(quoted) => {
+                    let (value, rest) = split_quoted(quoted)?;
+                    (Some(value), rest)
+                }
+                None => (None, rest),
             };
 
-            match (name.as_str(), value) {
-                // OpenSSH skips empty options between commas.
-                ("", None) => {}
-                ("cert-authority", None) => self.cert_authority = true,
-                ("namespaces", Some(value)) => {
-                    if self.namespaces.is_some() {
-                        return Err(ParseError::DuplicateOptions(name));
-                    }
-                    self.namespaces = Some(patterns(&value));
-                }
-                ("valid-after" | "valid-before", Some(value)) => {
-                    let timestamp = if name == "valid-after" {
-                        &mut self.valid_after
-                    } else {
-                        &mut self.valid_before
-                    };
-                    if timestamp.is_some() {
-                        return Err(ParseError::DuplicateOptions(name));
-                    }
-                    *timestamp = Some(parse_timestamp(&value).ok_or(ParseError::InvalidTimestamp)?);
-                }
-                _ => return Err(ParseError::InvalidOption(name)),
-            }
+            self.apply_option(&name, value.as_deref())?;
 
             if rest.is_empty() {
                 break;
@@ -179,6 +156,33 @@ impl AllowedSigner {
                 .strip_prefix(',')
                 .filter(|s| !s.is_empty())
                 .ok_or(ParseError::InvalidOption(name))?;
+        }
+        Ok(())
+    }
+
+    fn apply_option(&mut self, name: &str, value: Option<&str>) -> Result<(), ParseError> {
+        match (name, value) {
+            // OpenSSH skips empty options between commas.
+            ("", None) => {}
+            ("cert-authority", None) => self.cert_authority = true,
+            ("namespaces", Some(value)) => {
+                if self.namespaces.is_some() {
+                    return Err(ParseError::DuplicateOptions(name.to_owned()));
+                }
+                self.namespaces = Some(patterns(value));
+            }
+            ("valid-after" | "valid-before", Some(value)) => {
+                let timestamp = if name == "valid-after" {
+                    &mut self.valid_after
+                } else {
+                    &mut self.valid_before
+                };
+                if timestamp.is_some() {
+                    return Err(ParseError::DuplicateOptions(name.to_owned()));
+                }
+                *timestamp = Some(parse_timestamp(value).ok_or(ParseError::InvalidTimestamp)?);
+            }
+            _ => return Err(ParseError::InvalidOption(name.to_owned())),
         }
         Ok(())
     }
@@ -264,19 +268,21 @@ impl AllowedSigners {
 /// OpenSSH's WHITESPACE (misc.h)
 const WHITESPACE: [char; 4] = [' ', '\t', '\r', '\n'];
 
-/// Split off the first field of a line and skip the whitespace after it. A field ends at
-/// whitespace, or at the closing quote of a quoted section. Returns None if a quote is left open.
-/// Port of OpenSSH's strdelimw() (misc.c).
-fn split_principals(s: &str) -> Option<(String, &str)> {
-    let (field, rest) = match s.find(|c| WHITESPACE.contains(&c) || c == '"') {
-        None => (s.to_string(), ""),
-        Some(i) if s[i..].starts_with('"') => {
-            let (quoted, rest) = s[i + 1..].split_once('"')?;
-            (format!("{}{}", &s[..i], quoted), rest)
-        }
-        Some(i) => (s[..i].to_string(), &s[i + 1..]),
+/// Keep the delimiter at the start of the remainder so the caller can decide how to parse it.
+fn split_before(s: &str, delimiter: impl Fn(char) -> bool) -> (&str, &str) {
+    s.split_at(s.find(delimiter).unwrap_or(s.len()))
+}
+
+/// OpenSSH allows a quoted suffix in the first field. Its closing quote ends the field.
+fn parse_principals(line: &str) -> Result<(Vec<String>, &str), ParseError> {
+    let (prefix, rest) = split_before(line, |c| WHITESPACE.contains(&c) || c == '"');
+    let Some(quoted) = rest.strip_prefix('"') else {
+        return Ok((patterns(prefix), rest));
     };
-    Some((field, rest.trim_start_matches(WHITESPACE)))
+
+    let (suffix, rest) = quoted.split_once('"').ok_or(ParseError::InvalidQuotes)?;
+    let principals = patterns(&format!("{prefix}{suffix}"));
+    Ok((principals, rest))
 }
 
 // OpenSSH's match_pattern_list() visits empty patterns between commas, but a final
