@@ -108,19 +108,7 @@ impl AllowedSigner {
         }
 
         let (principals, rest) = parse_principals(line)?;
-        let rest = rest.trim_start_matches(WHITESPACE);
-
-        // OpenSSH tries a key first, then allows one options field before the key.
-        let (options, key) = match parse_key(rest) {
-            Some(key) => ("", key),
-            None => {
-                let (options, rest) = split_options(rest).ok_or(ParseError::InvalidQuotes)?;
-                if rest.is_empty() {
-                    return Err(ParseError::MissingKey);
-                }
-                (options, parse_key(rest).ok_or(ParseError::InvalidKey)?)
-            }
-        };
+        let (options, key) = parse_options_and_key(rest.trim_start_matches(WHITESPACE))?;
 
         let mut signer = Self {
             principals,
@@ -342,44 +330,50 @@ fn valid_key(key: &PublicKey) -> bool {
     }
 }
 
-/// Split the options field off the front of `s`. It ends at the first space or tab outside double
-/// quotes, and `\"` never opens or closes a quote. Returns None if a quote is left open.
-/// Port of OpenSSH's sshkey_advance_past_options() (authfile.c).
-fn split_options(s: &str) -> Option<(&str, &str)> {
-    let mut quoted = false;
-    let mut chars = s.char_indices();
-    while let Some((i, c)) = chars.next() {
-        match c {
-            ' ' | '\t' if !quoted => return Some(s.split_at(i)),
-            '\\' if chars.as_str().starts_with('"') => {
-                chars.next();
-            }
-            '"' => quoted = !quoted,
-            _ => {}
-        }
+/// OpenSSH tries a key first, then allows one options field before the key.
+fn parse_options_and_key(s: &str) -> Result<(&str, PublicKey), ParseError> {
+    if let Some(key) = parse_key(s) {
+        return Ok(("", key));
     }
-    (!quoted).then_some((s, ""))
+
+    let (options, key) = split_options(s)?;
+    let key = parse_key(key).ok_or(ParseError::InvalidKey)?;
+    Ok((options, key))
 }
 
-/// Split a double-quoted value off the front of `s`. Inside it, `\"` is a literal quote.
-/// Port of OpenSSH's opt_dequote() (misc.c).
-fn split_quoted(s: &str) -> Result<(String, &str), ParseError> {
-    let mut chars = s
-        .strip_prefix('"')
-        .ok_or(ParseError::InvalidQuotes)?
-        .chars();
-    let mut value = String::new();
-    while let Some(c) = chars.next() {
-        match c {
-            '"' => return Ok((value, chars.as_str())),
-            '\\' if chars.as_str().starts_with('"') => {
-                chars.next();
-                value.push('"');
-            }
-            _ => value.push(c),
+/// A space or tab separates the options from the key unless it is inside a quoted value.
+fn split_options(s: &str) -> Result<(&str, &str), ParseError> {
+    let mut quoted = false;
+    let mut is_quote = unescaped_quote();
+    let fields = s.split_once(|c| {
+        if is_quote(c) {
+            quoted = !quoted;
         }
+        !quoted && matches!(c, ' ' | '\t')
+    });
+    if quoted {
+        return Err(ParseError::InvalidQuotes);
     }
-    Err(ParseError::InvalidQuotes)
+
+    fields.ok_or(ParseError::MissingKey)
+}
+
+/// Only a backslash immediately before a quote escapes it, even after another backslash.
+fn unescaped_quote() -> impl FnMut(char) -> bool {
+    let mut backslash = false;
+    move |c| {
+        let is_quote = c == '"' && !backslash;
+        backslash = c == '\\';
+        is_quote
+    }
+}
+
+fn split_quoted(s: &str) -> Result<(String, &str), ParseError> {
+    let quoted = s.strip_prefix('"').ok_or(ParseError::InvalidQuotes)?;
+    let (value, rest) = quoted
+        .split_once(unescaped_quote())
+        .ok_or(ParseError::InvalidQuotes)?;
+    Ok((value.replace("\\\"", "\""), rest))
 }
 
 /// Parse a `YYYYMMDD[HHMM[SS]][Z|UTC]` timestamp (suffix case-insensitive) into a UNIX timestamp.

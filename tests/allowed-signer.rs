@@ -78,6 +78,20 @@ fn parse_quoted_fields_and_comments() {
 }
 
 #[test]
+fn only_the_backslash_before_a_quote_is_consumed() {
+    let line = format!(r#"alice namespaces="a\\" b,c\d",cert-authority {KEY}"#);
+    let parsed = AllowedSigner::from_string(&line).unwrap();
+    assert_eq!(parsed.namespaces.unwrap(), [r#"a\" b"#, r"c\d"]);
+    assert!(parsed.cert_authority);
+
+    let unclosed = format!(r#"alice namespaces="tail\\" {KEY}"#);
+    assert!(matches!(
+        AllowedSigner::from_string(&unclosed),
+        Err(Error::InvalidAllowedSigner(ParseError::InvalidQuotes))
+    ));
+}
+
+#[test]
 fn reject_invalid_entries() {
     let data = KEY.strip_prefix("ssh-ed25519 ").unwrap();
     let cert = include_str!("certs/ed25519_signed_by_ed25519-cert.pub");
