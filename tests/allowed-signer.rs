@@ -55,6 +55,10 @@ fn parse_quoted_fields_and_comments() {
         ),
         // OpenSSH's strdelimw() lets a quoted section start inside the field.
         (format!(r#"a"b c" {KEY}"#), signer(&["ab c"])),
+        // The closing quote ends the field even without a separator.
+        (format!(r#"zo"ë smith"{KEY}"#), signer(&["zoë smith"])),
+        // A quote in the key comment doesn't belong to the principals field.
+        (format!(r#"alice {KEY} "unfinished"#), signer(&["alice"])),
         (
             format!(
                 "alice \t ,,CERT-AUTHORITY,,Namespaces=\"git,,#a b,c\\\"d\"\t{}",
@@ -83,6 +87,20 @@ fn parse_quoted_fields_and_comments() {
             "{written}"
         );
     }
+}
+
+#[test]
+fn only_the_backslash_before_a_quote_is_consumed() {
+    let line = format!(r#"alice namespaces="a\\" b,c\d",cert-authority {KEY}"#);
+    let parsed = AllowedSigner::from_string(&line).unwrap();
+    assert_eq!(parsed.namespaces.unwrap(), [r#"a\" b"#, r"c\d"]);
+    assert!(parsed.cert_authority);
+
+    let unclosed = format!(r#"alice namespaces="tail\\" {KEY}"#);
+    assert!(matches!(
+        AllowedSigner::from_string(&unclosed),
+        Err(Error::InvalidAllowedSigner(ParseError::InvalidQuotes))
+    ));
 }
 
 #[test]
