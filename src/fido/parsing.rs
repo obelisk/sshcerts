@@ -1,12 +1,11 @@
 use crate::error::Error;
 
 use crate::{
-    ssh::{Curve, EcdsaPublicKey, Ed25519PublicKey, KeyType, PublicKeyKind},
+    ssh::{EcdsaPublicKey, Ed25519PublicKey, KeyType, KeyTypeKind, PublicKeyKind},
     PublicKey,
 };
 
 use std::collections::HashMap;
-use std::io::Cursor;
 use std::io::Read;
 
 use minicbor::Decoder;
@@ -19,7 +18,7 @@ pub struct CoseKey {
     pub key_type: i128,
     /// The COSE key algorithm
     pub algorithm: i128,
-    /// The key value
+    /// Raw key bytes for Ed25519, or the uncompressed SEC1 point for ECDSA.
     pub key: Vec<u8>,
     /// Any extra parameters
     pub parameters: HashMap<i128, String>,
@@ -43,21 +42,10 @@ pub struct AuthData {
     pub cose_key: CoseKey,
 }
 
-fn read_integer(decoder: &mut Decoder<'_>) -> Result<i128, Error> {
-    let t = decoder.datatype().map_err(|_| Error::ParsingError)?;
-    let v = match t {
-        minicbor::data::Type::U8 => decoder.u8().map_err(|_| Error::ParsingError)? as i128,
-        minicbor::data::Type::U16 => decoder.u16().map_err(|_| Error::ParsingError)? as i128,
-        minicbor::data::Type::U32 => decoder.u32().map_err(|_| Error::ParsingError)? as i128,
-        minicbor::data::Type::U64 => decoder.u64().map_err(|_| Error::ParsingError)? as i128,
-        minicbor::data::Type::I8 => decoder.i8().map_err(|_| Error::ParsingError)? as i128,
-        minicbor::data::Type::I16 => decoder.i16().map_err(|_| Error::ParsingError)? as i128,
-        minicbor::data::Type::I32 => decoder.i32().map_err(|_| Error::ParsingError)? as i128,
-        minicbor::data::Type::I64 => decoder.i64().map_err(|_| Error::ParsingError)? as i128,
-        _ => return Err(Error::ParsingError),
-    };
-
-    Ok(v)
+impl From<minicbor::decode::Error> for Error {
+    fn from(error: minicbor::decode::Error) -> Self {
+        Error::FidoError(super::Error::CborFormat(error.to_string()))
+    }
 }
 
 impl AuthData {
@@ -72,133 +60,59 @@ impl AuthData {
     }
 
     /// Parse an attestation statement to extract the encoded information
-    pub fn parse(auth_data_raw: &[u8]) -> Result<Self, Error> {
-        let mut auth_data = Cursor::new(auth_data_raw);
-
-        // RPID Hash
-        let mut rpid_hash = [0; 32];
-        if auth_data.read_exact(&mut rpid_hash).is_err() {
-            return Err(Error::FidoError(super::Error::CborFormat(
-                "Could not read RPID".to_owned(),
-            )));
-        }
-
-        // Flags
-        let mut flags = [0; 1];
-        if auth_data.read_exact(&mut flags).is_err() {
-            return Err(Error::FidoError(super::Error::CborFormat(
-                "Could not read flags".to_owned(),
-            )));
-        }
-        let credential_data_included = matches!(flags[0] & 0x40, 0x40);
-
-        // Sign Count
-        let mut sign_count = [0; 4];
-        if auth_data.read_exact(&mut sign_count).is_err() {
-            return Err(Error::FidoError(super::Error::CborFormat(
-                "Could not read sign count".to_owned(),
-            )));
-        }
-
-        // AAGUID
-        let mut aaguid = [0; 16];
-        if auth_data.read_exact(&mut aaguid).is_err() {
-            return Err(Error::FidoError(super::Error::CborFormat(
-                "Could not read AAGUID".to_owned(),
-            )));
-        }
-
-        // Credential ID Length
-        let mut cred_id_len = [0; 2];
-        if auth_data.read_exact(&mut cred_id_len).is_err() {
-            return Err(Error::FidoError(super::Error::CborFormat(
-                "Could not read credential length".to_owned(),
-            )));
-        }
-        let cred_id_len = u16::from_be_bytes(cred_id_len) as usize;
-
-        // Credential ID
-        let mut credential_id = vec![0; cred_id_len];
-        if auth_data.read_exact(&mut credential_id).is_err() {
-            return Err(Error::FidoError(super::Error::CborFormat(
-                "Could not read credential ID".to_owned(),
-            )));
-        }
-        // Start decoding CBOR objects from after where we got with the cursor
-        let cose_key = if credential_data_included {
-            // Create a new decoder for the COSE data
-            let mut decoder = Decoder::new(&auth_data_raw[auth_data.position() as usize..]);
-
-            // We only deal with maps of definite length
-            let len = match decoder.map() {
-                Ok(Some(len)) => len,
-                _ => {
-                    return Err(Error::FidoError(super::Error::CborFormat(
-                        "Refusing to read indefinite map".to_owned(),
-                    )))
-                }
-            };
-            // Do not support maps with over 128 entries. This should be more than enough
-            // for this usecase.
-            if len > 256 {
-                return Err(Error::FidoError(super::Error::CborFormat(
-                    "Map is too long".to_owned(),
-                )));
-            }
-
-            let mut parsed_key = CoseKey::default();
-            let mut idx = 0;
-
-            // Multiply by two because maps have two entries per element
-            while idx < len * 2 {
-                let key = read_integer(&mut decoder)?;
-                match key {
-                    -1 => {
-                        let value = read_integer(&mut decoder).map_err(|_| {
-                            Error::FidoError(super::Error::CborFormat(
-                                "Could not read integer for key -1 (parameters)".to_owned(),
-                            ))
-                        })?;
-                        parsed_key.parameters.insert(key, value.to_string());
-                    }
-                    1 => {
-                        parsed_key.key_type = read_integer(&mut decoder).map_err(|e| {
-                            Error::FidoError(super::Error::CborFormat(format!(
-                                "Could not read integer for key 1 (key_type): {e}"
-                            )))
-                        })?
-                    }
-                    3 => {
-                        parsed_key.algorithm = read_integer(&mut decoder).map_err(|_| {
-                            Error::FidoError(super::Error::CborFormat(
-                                "Could not read integer for key 3 (algorithm)".to_owned(),
-                            ))
-                        })?
-                    }
-                    -2 | -3 => {
-                        parsed_key.key = decoder
-                            .bytes()
-                            .map_err(|_| {
-                                Error::FidoError(super::Error::CborFormat(
-                                    "Could not bytes for key -2|-3 (key)".to_owned(),
-                                ))
-                            })?
-                            .to_vec()
-                    }
-                    x => decoder.undefined().map_err(|e| {
-                        Error::FidoError(super::Error::CborFormat(format!(
-                            "We got something else {x} and threw error {e}"
-                        )))
-                    })?,
-                };
-                idx += 2;
-            }
-            Some(parsed_key)
-        } else {
-            None
+    pub fn parse(mut auth_data: &[u8]) -> Result<Self, Error> {
+        let mut read = |field: &str, buf: &mut [u8]| {
+            auth_data.read_exact(buf).map_err(|_| {
+                Error::FidoError(super::Error::CborFormat(format!("Could not read {field}")))
+            })
         };
+        let mut rpid_hash = [0; 32];
+        let mut flags = [0; 1];
+        let mut sign_count = [0; 4];
+        let mut aaguid = [0; 16];
+        let mut cred_id_len = [0; 2];
 
-        let cose_key = cose_key.ok_or(Error::ParsingError)?;
+        read("RPID", &mut rpid_hash)?;
+        read("flags", &mut flags)?;
+        // The AT flag means an attested credential follows the signature counter.
+        if flags[0] & 0x40 == 0 {
+            return Err(Error::ParsingError);
+        }
+        read("sign count", &mut sign_count)?;
+        read("AAGUID", &mut aaguid)?;
+        read("credential length", &mut cred_id_len)?;
+        let mut credential_id = vec![0; u16::from_be_bytes(cred_id_len) as usize];
+        read("credential ID", &mut credential_id)?;
+
+        // COSE labels can arrive in any order. Each field may appear only once.
+        let mut decoder = Decoder::new(auth_data);
+        let len = decoder.map()?.ok_or(Error::ParsingError)?;
+        let mut key_type = None;
+        let mut algorithm = None;
+        let mut curve = None;
+        let mut x = None;
+        let mut y = None;
+        for _ in 0..len {
+            match decoder.i64()? {
+                1 if key_type.is_none() => key_type = Some(decoder.i64()?),
+                3 if algorithm.is_none() => algorithm = Some(decoder.i64()?),
+                -1 if curve.is_none() => curve = Some(decoder.i64()?),
+                -2 if x.is_none() => x = Some(decoder.bytes()?),
+                -3 if y.is_none() => y = Some(decoder.bytes()?),
+                _ => return Err(Error::ParsingError),
+            }
+        }
+
+        let key_type = key_type.ok_or(Error::ParsingError)?;
+        let algorithm = algorithm.ok_or(Error::ParsingError)?;
+        let curve = curve.ok_or(Error::ParsingError)?;
+        let x = x.ok_or(Error::ParsingError)?;
+        // OKP stores a single byte string. EC2 splits the point into X and Y.
+        let key = match (key_type, y) {
+            (1, None) => x.to_vec(),
+            (2, Some(y)) if x.len() == y.len() => [&[0x04], x, y].concat(),
+            _ => return Err(Error::ParsingError),
+        };
 
         Ok(AuthData {
             rpid_hash: rpid_hash.to_vec(),
@@ -206,42 +120,39 @@ impl AuthData {
             flags: flags[0],
             sign_count: u32::from_be_bytes(sign_count),
             credential_id,
-            cose_key,
+            cose_key: CoseKey {
+                key_type: key_type.into(),
+                algorithm: algorithm.into(),
+                key,
+                parameters: HashMap::from([(-1, curve.to_string())]),
+            },
         })
     }
 
     /// Get an SSH formatted public key for the given auth data. The plaintext application
     /// is needed to ensure the fingerprint is properly computed.
     pub fn ssh_public_key(&self, app: &str) -> Result<PublicKey, Error> {
-        let (kind, key_type) = match self.cose_key.algorithm {
-            // ECDSA
-            -7 => {
-                let k = EcdsaPublicKey {
-                    curve: Curve::from_identifier("nistp256").unwrap(),
-                    key: self.cose_key.key.clone(),
-                    sk_application: Some(app.to_owned()),
-                };
-                (
-                    PublicKeyKind::Ecdsa(k),
-                    KeyType::from_name("sk-ecdsa-sha2-nistp256@openssh.com").unwrap(),
-                )
-            }
-
-            // Ed25519
-            -8 => {
-                let k = Ed25519PublicKey {
-                    key: self.cose_key.key.clone(),
-                    sk_application: Some(app.to_owned()),
-                };
-
-                (
-                    PublicKeyKind::Ed25519(k),
-                    KeyType::from_name("sk-ssh-ed25519@openssh.com").unwrap(),
-                )
-            }
-
-            // Unknown
-            _n => return Err(Error::ParsingError),
+        let cose = &self.cose_key;
+        // COSE label -1 identifies the curve. Its meaning depends on the key type.
+        let curve = cose.parameters.get(&-1).map(String::as_str);
+        let name = match (cose.key_type, cose.algorithm, curve) {
+            (2, -7, Some("1")) => "sk-ecdsa-sha2-nistp256@openssh.com",
+            (2, -35, Some("2")) => "sk-ecdsa-sha2-nistp384@openssh.com",
+            (1, -8, Some("6")) if cose.key.len() == 32 => "sk-ssh-ed25519@openssh.com",
+            _ => return Err(Error::ParsingError),
+        };
+        let key_type = KeyType::from_name(name)?;
+        let kind = if key_type.kind == KeyTypeKind::Ecdsa {
+            PublicKeyKind::Ecdsa(EcdsaPublicKey::security_key(
+                &key_type,
+                cose.key.clone(),
+                app.to_owned(),
+            )?)
+        } else {
+            PublicKeyKind::Ed25519(Ed25519PublicKey {
+                key: cose.key.clone(),
+                sk_application: Some(app.to_owned()),
+            })
         };
 
         Ok(PublicKey {

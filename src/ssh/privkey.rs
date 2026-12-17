@@ -36,7 +36,7 @@ use aes::{
 #[cfg(feature = "encrypted-keys")]
 use bcrypt_pbkdf::bcrypt_pbkdf;
 
-const SSH_SK_USER_PRESENCE_REQD: u8 = 0x01;
+pub(crate) const SSH_SK_USER_PRESENCE_REQD: u8 = 0x01;
 
 /// Whether a hardware-backed key requires a user touch for signing.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -408,41 +408,26 @@ impl PrivateKey {
                 )
             }
             KeyTypeKind::Ecdsa => {
-                let identifier = reader.read_string()?;
-                let curve = Curve::from_identifier(&identifier)?;
-                let pubkey = reader.read_bytes()?;
-
-                let (private_key, sk_application) = match kt.is_sk {
-                    true => {
-                        let sk_application = Some(reader.read_string()?);
-                        let k = EcdsaSkPrivateKey {
-                            flags: reader.read_raw_bytes(1)?[0],
-                            handle: reader.read_bytes()?,
-                            reserved: reader.read_bytes()?,
-                            pin: None,
-                            device_path: None,
-                        };
-
-                        (PrivateKeyKind::EcdsaSk(k), sk_application)
-                    }
-                    false => {
-                        let key = reader.read_bytes()?;
-                        let k = EcdsaPrivateKey {
-                            curve: curve.clone(),
-                            key,
-                        };
-                        (PrivateKeyKind::Ecdsa(k), None)
-                    }
+                let public = EcdsaPublicKey::from_reader(&kt, reader)?;
+                let private_key = if kt.is_sk {
+                    PrivateKeyKind::EcdsaSk(EcdsaSkPrivateKey {
+                        flags: reader.read_raw_bytes(1)?[0],
+                        handle: reader.read_bytes()?,
+                        reserved: reader.read_bytes()?,
+                        pin: None,
+                        device_path: None,
+                    })
+                } else {
+                    PrivateKeyKind::Ecdsa(EcdsaPrivateKey {
+                        curve: public.curve.clone(),
+                        key: reader.read_bytes()?,
+                    })
                 };
                 (
                     private_key,
                     PublicKey {
                         key_type: kt.clone(),
-                        kind: PublicKeyKind::Ecdsa(EcdsaPublicKey {
-                            curve,
-                            key: pubkey,
-                            sk_application,
-                        }),
+                        kind: PublicKeyKind::Ecdsa(public),
                         comment: None,
                     },
                 )
@@ -752,7 +737,7 @@ impl PrivateKey {
                 w.write_pub_key_data(&self.pubkey);
                 w.write_raw_bytes(&[ecdsask.flags]);
                 w.write_bytes(&ecdsask.handle);
-                w.write_bytes(&[]);
+                w.write_bytes(&ecdsask.reserved);
             }
             PrivateKeyKind::Ed25519(ed25519) => {
                 w.write_pub_key_data(&self.pubkey);
@@ -762,16 +747,15 @@ impl PrivateKey {
                 w.write_pub_key_data(&self.pubkey);
                 w.write_raw_bytes(&[ed25519sk.flags]);
                 w.write_bytes(&ed25519sk.handle);
-                w.write_bytes(&[]);
+                w.write_bytes(&ed25519sk.reserved);
             }
         };
 
         w.write_string(&self.comment);
 
-        // Padding to make the length of the private key part of the file
-        // congruent to 8
+        // OpenSSH pads the private key to a multiple of eight bytes.
         let pad_bytes = (8 - (w.as_bytes().len() % 8)) % 8;
-        let padding = vec![0x1, 0x2, 0x3, 0x4, 0x5, 0x6, 0x7];
+        let padding = [1, 2, 3, 4, 5, 6, 7];
         w.write_raw_bytes(&padding[..pad_bytes]);
 
         serializer.write_bytes(w.as_bytes());

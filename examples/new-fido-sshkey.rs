@@ -1,32 +1,37 @@
-use std::env;
-
 use clap::{Arg, Command};
-
-use sshcerts::fido::generate::generate_new_ssh_key;
-
+use sshcerts::error::Error;
+use sshcerts::fido::generate::{generate_new_ssh_key_with_algorithm, KeyAlgorithm};
 use std::fs::File;
 
-fn main() {
+fn main() -> Result<(), Error> {
     env_logger::init();
     let matches = Command::new("new-fido-sshkey")
         .version(env!("CARGO_PKG_VERSION"))
         .author("Mitchell Grenier <mitchell@confurious.io>")
         .about("Generate a new SSH Key backed by a hardware token")
         .arg(
+            Arg::new("algorithm")
+                .help("Credential algorithm to request from the token")
+                .long("algorithm")
+                .short('a')
+                .possible_values(["ed25519", "p256", "p384"])
+                .default_value("ed25519"),
+        )
+        .arg(
             Arg::new("pin")
                 .help("If using an SK key handle, what PIN to use with the key (not always needed)")
                 .long("pin")
                 .short('p')
                 .required(false)
-                .takes_value(true)
+                .takes_value(true),
         )
         .arg(
             Arg::new("device")
-                .help("Manually specify a device to use. If not provided, one will be chosen randomly or by user tap selection (when implemented)")
+                .help("Device path (ignored by the Mozilla backend)")
                 .long("device")
                 .short('d')
                 .required(false)
-                .takes_value(true)
+                .takes_value(true),
         )
         .arg(
             Arg::new("out")
@@ -34,38 +39,33 @@ fn main() {
                 .long("out")
                 .short('o')
                 .required(false)
-                .takes_value(true)
+                .takes_value(true),
         )
         .get_matches();
 
-    let pin = if let Some(pin) = matches.value_of("pin") {
-        Some(pin.to_owned())
-    } else {
-        None
+    let pin = matches.value_of("pin").map(str::to_owned);
+    let device_path = matches.value_of("device").map(str::to_owned);
+    let algorithm = match matches.value_of("algorithm") {
+        Some("ed25519") => KeyAlgorithm::Ed25519,
+        Some("p256") => KeyAlgorithm::EcdsaP256,
+        Some("p384") => KeyAlgorithm::EcdsaP384,
+        _ => unreachable!("clap checks the algorithm"),
     };
 
-    let device_path = if let Some(dev) = matches.value_of("device") {
-        Some(dev.to_owned())
+    let key = generate_new_ssh_key_with_algorithm(
+        "ssh:test_sk_key",
+        "new-fido-sshkey",
+        pin,
+        device_path,
+        algorithm,
+    )?;
+    println!("{}", key.private_key.pubkey);
+
+    if let Some(path) = matches.value_of("out") {
+        key.private_key.write(&mut File::create(path)?)?;
     } else {
-        None
-    };
-
-    match generate_new_ssh_key("ssh:test_sk_key", "new-fido-sshkey", pin, device_path) {
-        Ok(key) => {
-            println!("{:#}", key.private_key.pubkey);
-
-            if let Some(out) = matches.value_of("out") {
-                let mut out = File::create(out).unwrap();
-                key.private_key.write(&mut out).unwrap();
-            } else {
-                let mut buf = std::io::BufWriter::new(Vec::new());
-                key.private_key.write(&mut buf).unwrap();
-                let serialized = String::from_utf8(buf.into_inner().unwrap()).unwrap();
-                println!("Your new private key handle:\n{}", serialized);
-            }
-        }
-        Err(e) => {
-            println!("Failed to generate new SSH Key: {}", e.to_string());
-        }
+        println!("Your new private key handle:");
+        key.private_key.write(&mut std::io::stdout())?;
     }
+    Ok(())
 }
