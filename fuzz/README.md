@@ -12,3 +12,5 @@ parsers. Parse errors are expected. A panic fails the run.
 
 To add a target, run `cargo +nightly fuzz add <name>` and edit
 `fuzz/fuzz_targets/<name>.rs`.
+
+GitHub Actions runs [fuzz tests](../.github/workflows/fuzz.yml) nightly.
