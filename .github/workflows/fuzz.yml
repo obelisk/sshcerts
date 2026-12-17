@@ -1,0 +1,36 @@
+name: Nightly fuzzing
+
+on:
+  schedule:
+    # Run daily at midnight UTC.
+    - cron: '0 0 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust nightly and cargo-fuzz
+        run: |
+          rustup toolchain install nightly --profile minimal
+          cargo +nightly install cargo-fuzz --version 0.13.2 --locked
+
+      - name: Check allowed signers
+        run: cargo +nightly fuzz run allowed_signer -- -runs=1000
+
+      - name: Save failing inputs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-inputs
+          path: fuzz/artifacts/
+          if-no-files-found: ignore
+          retention-days: 7
