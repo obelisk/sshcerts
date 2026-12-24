@@ -250,6 +250,41 @@ const YUBIKEY_5C_NFC_INTERMEDIATE: [u8; 705] = [
     170, 115, 26, 136, 45, 162, 90, 119, 130, 125, 70, 209, 144, 23,
 ];
 
+// Test certificates made with openssl. The leaf lists USB and USBInternal as transports.
+const INTERNAL_USB_ROOT: &str = "-----BEGIN CERTIFICATE-----
+MIIBVDCB+qADAgECAhR5qZjiaBRHHn9JRTd1S81MPcQxGDAKBggqhkjOPQQDAjAP
+MQ0wCwYDVQQDDARyb290MCAXDTI2MTIyNDAzMzAxNVoYDzIxMjYxMTMwMDMzMDE1
+WjAPMQ0wCwYDVQQDDARyb290MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEQPq3
+jpGqhZYoD9HUMuoLVoeC6jVG/psd8UEEW8zcIGEQkPa7HCgkwXSFNU+88deNhvPO
+q5/09SFp8/WE6eh306MyMDAwHQYDVR0OBBYEFFfL57Q0hJkNKCctZk6esKKST+r3
+MA8GA1UdEwEB/wQFMAMBAf8wCgYIKoZIzj0EAwIDSQAwRgIhAOUO4lC7OPXWKNVn
+9LfXIfgmAMtDw6vBMXBM3v7vDLpDAiEA6yKL/xpkilF2XtHU++b0q8i1bz8AzI1K
+RkXoDi0BDyA=
+-----END CERTIFICATE-----";
+
+const INTERNAL_USB_LEAF: &str = "MIIBJTCBzKADAgECAgEBMAoGCCqGSM49BAMCMA8xDTALBgNVBAMMBHJvb3QwIBcNMjYxMjI0MDMzMDE1WhgPMjEyNjExMzAwMzMwMTVaMA8xDTALBgNVBAMMBGxlYWYwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAARZp58O5iInWr0R/Ua2egr3SGGrwnGmjJUCE6xaEb8C5QxVGI8HnbLA5aAep/2g/Ytlp3B2wlXRDyCCctkG9C+NoxcwFTATBgsrBgEEAYLlHAIBAQQEAwIDKDAKBggqhkjOPQQDAgNIADBFAiA/ozN0uIPC1ae2fZaOKCF4uln4icwX6N55sr030b7WogIhAPzJ2G+35iTDWPgw7HIWAo7A9Xh3GUp4rzm5dvpoN5yV";
+
+// Signature from the leaf over YUBIKEY_5C_5_8_0_AUTH_DATA_ED25519 and an empty challenge
+const INTERNAL_USB_AUTH_SIG: &str = "MEUCIQDa9kFTs64nppXM+ynQipjkuH7AAz5/mf7Xzhqik/VLSQIgWQGWUiT+3cH3YpmWIPUHVYk7YLht1fN5PZh2gOpdYe8=";
+
+#[test]
+fn parse_internal_usb_transport() {
+    let verified_data = verification::verify_auth_data(
+        &YUBIKEY_5C_5_8_0_AUTH_DATA_ED25519,
+        &base64::decode(INTERNAL_USB_AUTH_SIG).unwrap(),
+        &[],
+        -7,
+        &base64::decode(INTERNAL_USB_LEAF).unwrap(),
+        Some(INTERNAL_USB_ROOT),
+    )
+    .unwrap();
+
+    assert_eq!(
+        verified_data.transports,
+        Some(vec![Transport::USB, Transport::USBInternal])
+    );
+}
+
 #[test]
 /// This uses the old YUBICO_U2F_ROOT_CA_457200631
 fn verify_and_parse_auth_data_yubikey_bio() {
@@ -384,40 +419,5 @@ fn verify_and_parse_auth_data_yubikey_5c_5_8_0() {
     assert_eq!(
         verified_data.auth_data.rpid_hash,
         hex::decode("9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08").unwrap()
-    );
-}
-
-// Test certificates made with openssl. The leaf lists USB and USBInternal as transports.
-const INTERNAL_USB_ROOT: &str = "-----BEGIN CERTIFICATE-----
-MIIBVDCB+qADAgECAhR5qZjiaBRHHn9JRTd1S81MPcQxGDAKBggqhkjOPQQDAjAP
-MQ0wCwYDVQQDDARyb290MCAXDTI2MTIyNDAzMzAxNVoYDzIxMjYxMTMwMDMzMDE1
-WjAPMQ0wCwYDVQQDDARyb290MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEQPq3
-jpGqhZYoD9HUMuoLVoeC6jVG/psd8UEEW8zcIGEQkPa7HCgkwXSFNU+88deNhvPO
-q5/09SFp8/WE6eh306MyMDAwHQYDVR0OBBYEFFfL57Q0hJkNKCctZk6esKKST+r3
-MA8GA1UdEwEB/wQFMAMBAf8wCgYIKoZIzj0EAwIDSQAwRgIhAOUO4lC7OPXWKNVn
-9LfXIfgmAMtDw6vBMXBM3v7vDLpDAiEA6yKL/xpkilF2XtHU++b0q8i1bz8AzI1K
-RkXoDi0BDyA=
------END CERTIFICATE-----";
-
-const INTERNAL_USB_LEAF: &str = "MIIBJTCBzKADAgECAgEBMAoGCCqGSM49BAMCMA8xDTALBgNVBAMMBHJvb3QwIBcNMjYxMjI0MDMzMDE1WhgPMjEyNjExMzAwMzMwMTVaMA8xDTALBgNVBAMMBGxlYWYwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAARZp58O5iInWr0R/Ua2egr3SGGrwnGmjJUCE6xaEb8C5QxVGI8HnbLA5aAep/2g/Ytlp3B2wlXRDyCCctkG9C+NoxcwFTATBgsrBgEEAYLlHAIBAQQEAwIDKDAKBggqhkjOPQQDAgNIADBFAiA/ozN0uIPC1ae2fZaOKCF4uln4icwX6N55sr030b7WogIhAPzJ2G+35iTDWPgw7HIWAo7A9Xh3GUp4rzm5dvpoN5yV";
-
-// Signature from the leaf over YUBIKEY_5C_5_8_0_AUTH_DATA_ED25519 and an empty challenge
-const INTERNAL_USB_AUTH_SIG: &str = "MEUCIQDa9kFTs64nppXM+ynQipjkuH7AAz5/mf7Xzhqik/VLSQIgWQGWUiT+3cH3YpmWIPUHVYk7YLht1fN5PZh2gOpdYe8=";
-
-#[test]
-fn parse_internal_usb_transport() {
-    let verified_data = verification::verify_auth_data(
-        &YUBIKEY_5C_5_8_0_AUTH_DATA_ED25519,
-        &base64::decode(INTERNAL_USB_AUTH_SIG).unwrap(),
-        &[],
-        -7,
-        &base64::decode(INTERNAL_USB_LEAF).unwrap(),
-        Some(INTERNAL_USB_ROOT),
-    )
-    .unwrap();
-
-    assert_eq!(
-        verified_data.transports,
-        Some(vec![Transport::USB, Transport::USBInternal])
     );
 }
