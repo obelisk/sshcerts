@@ -17,4 +17,10 @@ fn parse_allowed_signer_dst_local_times() {
         "mitchell@confurious.io valid-after=\"202403100230\" {key}"
     ));
     assert_eq!(allowed_signer.unwrap().valid_after, Some(1710055800));
+
+    // The repeated hour ends at 02:00:00, which happens only once, in EST.
+    let allowed_signer = AllowedSigner::from_string(&format!(
+        "mitchell@confurious.io valid-after=\"20241103020000\" {key}"
+    ));
+    assert_eq!(allowed_signer.unwrap().valid_after, Some(1730617200));
 }
