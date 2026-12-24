@@ -145,6 +145,25 @@ fn create_and_reparse_sign_parse_verify_ed25519ca() {
 
     let cert = Certificate::from_string(&cert);
     assert!(cert.is_ok());
+    assert_eq!(
+        Certificate::from_bytes(&user_cert.serialized).unwrap(),
+        user_cert
+    );
+}
+
+#[test]
+fn reserved_data_survives_signing_and_reparsing() {
+    let ssh_pubkey = PublicKey::from_string(ECDSA384_SSH_PUBLIC_KEY).unwrap();
+    let ca_pubkey = PublicKey::from_string(ECDSA256_SSH_PUBLIC_KEY).unwrap();
+
+    let mut cert = Certificate::builder(&ssh_pubkey, CertType::User, &ca_pubkey).unwrap();
+    cert.reserved = b"reserved".to_vec();
+    let signature = test_ecdsa256_signer(&cert.tbs_certificate()).unwrap();
+    let cert = cert.add_signature(&signature).unwrap();
+
+    let parsed = Certificate::from_bytes(&cert.serialized).unwrap();
+    assert_eq!(parsed, cert);
+    assert!(parsed.clone().add_signature(&parsed.signature).is_ok());
 }
 
 #[test]
