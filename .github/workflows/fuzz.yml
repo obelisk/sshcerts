@@ -24,10 +24,10 @@ jobs:
           cargo +nightly install cargo-fuzz --version 0.13.2 --locked
 
       - name: Check allowed signers
-        run: cargo +nightly fuzz run allowed_signer -- -runs=1000
+        run: cargo +nightly fuzz run allowed_signer -- -max_total_time=300 -seed_inputs=tests/allowed_signers/good_allowed_signers
 
       - name: Check signed certificate round trips
-        run: cargo +nightly fuzz run certificate -- -runs=1000
+        run: cargo +nightly fuzz run certificate -- -max_total_time=300
 
       - name: Save failing inputs
         if: failure()
