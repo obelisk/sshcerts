@@ -473,8 +473,7 @@ enum OptionKind {
 
 impl OptionKind {
     // Critical options restrict access, so never skip one.
-    // Known extensions stay strict, as before: an unreadable value rejects the
-    // certificate.
+    // Known extensions stay strict: an unreadable value rejects the certificate.
     fn is_custom_extension(&self, name: &str) -> bool {
         matches!(self, Self::Extension)
             && name != "no-touch-required"
