@@ -108,7 +108,8 @@ impl SshSignature {
                 None => return Err(Error::InvalidFormat),
             };
 
-            // Like ssh-keygen, ignore anything after the footer and whitespace in the base64
+            // ssh-keygen allows extra text after the footer and whitespace in the base64
+            // so we do the same
             if part.starts_with("-----END SSH SIGNATURE-----") {
                 break;
             }
