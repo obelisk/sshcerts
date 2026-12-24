@@ -38,13 +38,9 @@ fn ensure_parse_fail_ed25519_emptynamespace() {
 #[test]
 fn ensure_parse_fail_footer_not_on_own_line() {
     let armored = include_str!("signatures/ed25519_1_Test.sig");
-    let footer = "-----END SSH SIGNATURE-----";
 
-    for prefix in &["", " "] {
-        let joined = armored.replace(&format!("\n{}", footer), &format!("{}{}", prefix, footer));
-        assert!(SshSignature::from_armored_string(&joined).is_err());
+    for footer in ["-----END", " -----END", "\n -----END"] {
+        let signature = SshSignature::from_armored_string(&armored.replace("\n-----END", footer));
+        assert!(signature.is_err());
     }
-
-    let indented = armored.replace(footer, &format!(" {}", footer));
-    assert!(SshSignature::from_armored_string(&indented).is_err());
 }
