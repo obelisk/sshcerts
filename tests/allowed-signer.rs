@@ -172,7 +172,7 @@ fn reject_invalid_options() {
 
 #[test]
 fn parse_security_key_options() {
-    // Names ignore case and the last of each pair wins.
+    // Option names aren't case sensitive and the last one wins
     for (options, touch_required, verify_required) in [
         ("Touch-Required,verify-required", true, true),
         ("touch-required,no-touch-required", false, false),

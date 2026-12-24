@@ -60,11 +60,12 @@ pub struct AllowedSigner {
     /// Indicates that this key is accepted as a CA.
     pub cert_authority: bool,
 
-    /// Indicates that security key signatures must have the user presence flag (`0x01`).
-    /// This library doesn't check it, so the caller has to.
+    /// Indicates that signatures from a security key need the user to touch it. We don't
+    /// check this, so you have to look for the 0x01 flag in the signature yourself.
     pub touch_required: bool,
 
-    /// Like [`Self::touch_required`], for the user verification flag (`0x04`).
+    /// Indicates that signatures from a security key need the user to be verified, usually
+    /// with a PIN. You have to check this one yourself too, the flag is 0x04.
     pub verify_required: bool,
 
     /// Specifies a list of namespaces that are accepted for this key.
