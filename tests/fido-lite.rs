@@ -387,7 +387,7 @@ fn verify_and_parse_auth_data_yubikey_5c_5_8_0() {
     );
 }
 
-// A throwaway P-256 root and a leaf listing USB and USBInternal, made with openssl.
+// Test certificates made with openssl. The leaf lists USB and USBInternal as transports.
 const INTERNAL_USB_ROOT: &str = "-----BEGIN CERTIFICATE-----
 MIIBVDCB+qADAgECAhR5qZjiaBRHHn9JRTd1S81MPcQxGDAKBggqhkjOPQQDAjAP
 MQ0wCwYDVQQDDARyb290MCAXDTI2MTIyNDAzMzAxNVoYDzIxMjYxMTMwMDMzMDE1
@@ -401,7 +401,7 @@ RkXoDi0BDyA=
 
 const INTERNAL_USB_LEAF: &str = "MIIBJTCBzKADAgECAgEBMAoGCCqGSM49BAMCMA8xDTALBgNVBAMMBHJvb3QwIBcNMjYxMjI0MDMzMDE1WhgPMjEyNjExMzAwMzMwMTVaMA8xDTALBgNVBAMMBGxlYWYwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAARZp58O5iInWr0R/Ua2egr3SGGrwnGmjJUCE6xaEb8C5QxVGI8HnbLA5aAep/2g/Ytlp3B2wlXRDyCCctkG9C+NoxcwFTATBgsrBgEEAYLlHAIBAQQEAwIDKDAKBggqhkjOPQQDAgNIADBFAiA/ozN0uIPC1ae2fZaOKCF4uln4icwX6N55sr030b7WogIhAPzJ2G+35iTDWPgw7HIWAo7A9Xh3GUp4rzm5dvpoN5yV";
 
-// The leaf key's signature over YUBIKEY_5C_5_8_0_AUTH_DATA_ED25519 and an empty challenge.
+// Signature from the leaf over YUBIKEY_5C_5_8_0_AUTH_DATA_ED25519 and an empty challenge
 const INTERNAL_USB_AUTH_SIG: &str = "MEUCIQDa9kFTs64nppXM+ynQipjkuH7AAz5/mf7Xzhqik/VLSQIgWQGWUiT+3cH3YpmWIPUHVYk7YLht1fN5PZh2gOpdYe8=";
 
 #[test]
