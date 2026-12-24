@@ -350,7 +350,7 @@ impl super::Yubikey {
         touch_policy: TouchPolicy,
         pin_policy: PinPolicy,
     ) -> Result<PublicKey> {
-        // Build the name first so a failure can't leave a new key without a certificate.
+        // Build the name first so a bad one can't leave a new key without a certificate.
         let subject = common_name_to_name(common_name)
             .map_err(|e| Error::InternalYubiKeyError(format!("Invalid common name: {}", e)))?;
         let key_info =
