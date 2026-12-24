@@ -642,6 +642,10 @@ impl PrivateKey {
                 let salt = enc_reader.read_bytes()?;
                 let rounds = enc_reader.read_u32()?;
                 let mut output = [0; 48];
+                // bcrypt_pbkdf won't accept an empty passphrase so we handle it here
+                if passphrase.is_empty() {
+                    return Err(Error::IncorrectPassphrase);
+                }
                 if bcrypt_pbkdf(passphrase.as_str(), &salt, rounds, &mut output).is_err() {
                     return Err(Error::InvalidFormat);
                 }
@@ -668,6 +672,9 @@ impl PrivateKey {
         let m2 = reader.read_u32()?;
 
         if m1 != m2 {
+            if cipher_name != "none" {
+                return Err(Error::IncorrectPassphrase);
+            }
             return Err(Error::InvalidFormat);
         }
 
