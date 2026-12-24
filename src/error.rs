@@ -33,8 +33,8 @@ pub enum Error {
     EncryptedPrivateKey,
     /// An encrypted private key was supplied but the encryption method is not supported
     EncryptedPrivateKeyNotSupported,
-    /// The passphrase could not decrypt the private key. Damaged encrypted data
-    /// can give this error too, as it can't be told apart from a wrong passphrase.
+    /// An encrypted private key was provided with the wrong passphrase. We also return
+    /// this if the encrypted data is damaged because we can't tell the two apart.
     IncorrectPassphrase,
     /// The key type is unknown
     UnknownKeyType(String),
