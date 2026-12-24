@@ -1,4 +1,5 @@
 use sshcerts::{
+    error::Error,
     ssh::{SshSignature, VerifiedSshSignature},
     PrivateKey,
 };
@@ -33,6 +34,18 @@ fn check_basic_creation_ecdsa384() {
 
     let _ =
         VerifiedSshSignature::new_with_private_key(&message, "file", private_key, None).unwrap();
+}
+
+#[test]
+fn check_creation_empty_namespace_fails() {
+    let private_key = PrivateKey::from_string(include_str!("keys/unencrypted/ed25519_1")).unwrap();
+
+    let message = include_bytes!("messages/Test");
+
+    assert!(matches!(
+        VerifiedSshSignature::new_with_private_key(message, "", private_key, None),
+        Err(Error::InvalidFormat)
+    ));
 }
 
 #[test]

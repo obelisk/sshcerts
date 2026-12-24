@@ -60,6 +60,24 @@ fn check_basic_parsing_rsa_sha2_512() {
 }
 
 #[test]
+fn check_verification_ssh_keygen_variants() {
+    let armored = include_str!("signatures/ed25519_1_Test.sig").trim_end();
+    let message = include_bytes!("messages/Test");
+
+    for variant in [
+        // Text after the footer
+        format!("{armored} trailing text"),
+        // Whitespace in the base64
+        armored.replacen('\n', "\n \t", 1),
+        // A reserved field that isn't UTF-8
+        include_str!("signatures/ed25519_1_reserved_Test.sig").to_string(),
+    ] {
+        let signature = SshSignature::from_armored_string(&variant).unwrap();
+        VerifiedSshSignature::from_ssh_signature(message, signature, "file", None).unwrap();
+    }
+}
+
+#[test]
 fn check_verification_ed25519() {
     let signature =
         SshSignature::from_armored_string(include_str!("signatures/ed25519_1_Test.sig")).unwrap();
