@@ -328,8 +328,9 @@ impl super::SSHCertificateSigner for PrivateKey {
                     _ => return None,
                 };
 
+                let secret_key = key.key.get(..32)?;
                 let key_pair =
-                    match Ed25519KeyPair::from_seed_and_public_key(key.key.get(..32)?, public_key) {
+                    match Ed25519KeyPair::from_seed_and_public_key(secret_key, public_key) {
                         Ok(kp) => kp,
                         Err(_) => return None,
                     };
