@@ -41,7 +41,8 @@ pub fn sign_with_private_key(private_key: &PrivateKey, challenge: &[u8]) -> Opti
         pin: pin.map(Pin::new),
         user_presence_req: true,
         use_ctap1_fallback: false,
-        // The library skips the PIN when user verification is discouraged.
+        // The PIN isn't used when this is Discouraged, so we have to require
+        // verification if we were given one.
         user_verification_req: match pin {
             Some(_) => UserVerificationRequirement::Required,
             None => UserVerificationRequirement::Discouraged,
