@@ -88,6 +88,9 @@ pub struct Certificate {
 
     /// Critical options of the certificate. Generally used to
     /// control features which restrict access.
+    ///
+    /// Parsing accepts unrecognized names, so callers must reject any critical
+    /// option they do not enforce.
     pub critical_options: HashMap<String, String>,
 
     /// Certificate extensions encoded as flags or single UTF-8 strings.
@@ -469,6 +472,9 @@ enum OptionKind {
 }
 
 impl OptionKind {
+    // Critical options restrict access, so never skip one.
+    // Known extensions stay strict, as before: an unreadable value rejects the
+    // certificate.
     fn is_custom_extension(&self, name: &str) -> bool {
         matches!(self, Self::Extension)
             && name != "no-touch-required"
@@ -493,7 +499,8 @@ fn read_options(buf: &[u8], kind: OptionKind) -> Result<HashMap<String, String>>
                 options.insert(name, value);
             }
             Err(_) if kind.is_custom_extension(&name) => {
-                // An unsupported extension still counts toward name uniqueness.
+                // Third parties may use other encodings, so don't reject the
+                // certificate. Remember the name so a duplicate still fails.
                 ignored_names.insert(name);
             }
             Err(err) => return Err(err),
