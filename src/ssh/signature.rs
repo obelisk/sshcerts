@@ -108,10 +108,11 @@ impl SshSignature {
                 None => return Err(Error::InvalidFormat),
             };
 
-            if part == "-----END SSH SIGNATURE-----" {
+            // Like ssh-keygen, ignore anything after the footer and any whitespace in the base64
+            if part.starts_with("-----END SSH SIGNATURE-----") {
                 break;
             }
-            encoded_signature.push_str(part);
+            encoded_signature.extend(part.split_ascii_whitespace());
         }
 
         let decoded = base64::decode(encoded_signature)?;
@@ -155,7 +156,7 @@ impl SshSignature {
 
         // Reserved space for future expansion. According to the specification, this should be
         // ignored even if it is not empty.
-        let _reserved = reader.read_string()?;
+        let _reserved = reader.read_bytes()?;
 
         // The hash algorithm used to sign the data. This must be one of sha256 or sha512.
         let hash_algorithm = match reader.read_string()?.as_str() {
@@ -242,6 +243,10 @@ impl VerifiedSshSignature {
         private_key: PrivateKey,
         hash_algorithm: Option<HashAlgorithm>,
     ) -> Result<Self> {
+        if namespace.is_empty() {
+            return Err(Error::InvalidFormat);
+        }
+
         let hash_algorithm = hash_algorithm.unwrap_or(HashAlgorithm::Sha512);
 
         let mut ssh_signature = SshSignature {

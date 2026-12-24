@@ -34,3 +34,17 @@ fn ensure_parse_fail_ed25519_emptynamespace() {
 
     assert!(signature.is_err());
 }
+
+#[test]
+fn ensure_parse_fail_footer_not_on_own_line() {
+    let armored = include_str!("signatures/ed25519_1_Test.sig");
+    let footer = "-----END SSH SIGNATURE-----";
+
+    for prefix in &["", " "] {
+        let joined = armored.replace(&format!("\n{}", footer), &format!("{}{}", prefix, footer));
+        assert!(SshSignature::from_armored_string(&joined).is_err());
+    }
+
+    let indented = armored.replace(footer, &format!(" {}", footer));
+    assert!(SshSignature::from_armored_string(&indented).is_err());
+}
