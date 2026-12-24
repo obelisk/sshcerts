@@ -59,7 +59,10 @@ fn touch_policy_requirement(touch_policy: TouchPolicy) -> TouchRequirement {
 
 fn common_name_to_name(common_name: &str) -> der::Result<Name> {
     // `Name::from_str` parses its input, so hex escape every byte to keep it literal.
-    let escaped: String = common_name.bytes().map(|b| format!("\\{:02x}", b)).collect();
+    let escaped: String = common_name
+        .bytes()
+        .map(|b| format!("\\{:02x}", b))
+        .collect();
     Name::from_str(&format!("CN={}", escaped))
 }
 
