@@ -308,7 +308,7 @@ impl Certificate {
             valid_before: 0,
             critical_options: HashMap::new(),
             extensions: HashMap::new(),
-            reserved: vec![0, 0, 0, 0, 0, 0, 0, 0],
+            reserved: vec![],
             signature_key: signing_key.clone(),
             signature: vec![],
             comment: None,
@@ -422,7 +422,7 @@ impl Certificate {
         writer.write_string_map(&self.extensions);
 
         // Write the unused reserved bytes
-        writer.write_u32(0x0);
+        writer.write_bytes(&self.reserved);
 
         // Write the CA public key
         writer.write_bytes(&self.signature_key.encode());
