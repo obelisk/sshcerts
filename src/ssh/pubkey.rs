@@ -61,8 +61,8 @@ pub struct Ed25519PublicKey {
     pub sk_application: Option<String>,
 }
 
-/// Reads the comment that follows the base64 `data` of a key or certificate.
-/// Like OpenSSH, it is the rest of that line, without leading spaces and tabs.
+/// Reads the comment of a key or certificate. This is everything after the base64
+/// data until the end of the line, which is how OpenSSH does it.
 pub(crate) fn read_comment(contents: &str, data: &str) -> Option<String> {
     let (_, rest) = contents.split_once(data)?;
     let rest = rest.trim_start_matches([' ', '\t']);
