@@ -1,16 +1,92 @@
-use crate::{PrivateKey, TouchRequirement};
+use crate::{
+    error::Error,
+    ssh::{EcdsaSkPrivateKey, Ed25519SkPrivateKey, PrivateKeyKind, PublicKeyKind},
+    PrivateKey, PublicKey, TouchRequirement,
+};
 
 #[cfg(any(feature = "fido-support"))]
 mod ctap2_hid;
 #[cfg(any(feature = "fido-support"))]
-pub use ctap2_hid::generate_new_ssh_key;
+use ctap2_hid::generate_key;
 
 #[cfg(any(feature = "fido-support-mozilla"))]
 mod mozilla;
 #[cfg(any(feature = "fido-support-mozilla"))]
-pub use mozilla::{generate_new_p384_ssh_key, generate_new_ssh_key};
+use mozilla::generate_key;
 
 use super::verification::{verify_auth_data, ValidAttestation};
+
+// COSE algorithm values
+const ES256: i32 = -7;
+const EDDSA: i32 = -8;
+const ES384: i32 = -35;
+
+/// Generate a new Ed25519 SSH key on a FIDO/U2F device
+#[deprecated(note = "use `generate_new_ed25519_ssh_key` instead")]
+pub fn generate_new_ssh_key(
+    application: &str,
+    comment: &str,
+    pin: Option<String>,
+    device_path: Option<String>,
+) -> Result<FIDOSSHKey, Error> {
+    generate_new_ed25519_ssh_key(application, comment, pin, device_path)
+}
+
+/// Generate a new Ed25519 SSH key on a FIDO/U2F device
+pub fn generate_new_ed25519_ssh_key(
+    application: &str,
+    comment: &str,
+    pin: Option<String>,
+    device_path: Option<String>,
+) -> Result<FIDOSSHKey, Error> {
+    generate_key(application, comment, pin, device_path, EDDSA)
+}
+
+/// Generate a new P-256 SSH key on a FIDO/U2F device
+pub fn generate_new_p256_ssh_key(
+    application: &str,
+    comment: &str,
+    pin: Option<String>,
+    device_path: Option<String>,
+) -> Result<FIDOSSHKey, Error> {
+    generate_key(application, comment, pin, device_path, ES256)
+}
+
+/// Generate a new P-384 SSH key on a FIDO/U2F device. This needs the
+/// `fido-support-mozilla` feature and not all devices support it.
+pub fn generate_new_p384_ssh_key(
+    application: &str,
+    comment: &str,
+    pin: Option<String>,
+    device_path: Option<String>,
+) -> Result<FIDOSSHKey, Error> {
+    generate_key(application, comment, pin, device_path, ES384)
+}
+
+fn private_key_kind(
+    pubkey: &PublicKey,
+    flags: u8,
+    handle: Vec<u8>,
+    pin: Option<String>,
+    device_path: Option<String>,
+) -> PrivateKeyKind {
+    match pubkey.kind {
+        PublicKeyKind::Ecdsa(_) => PrivateKeyKind::EcdsaSk(EcdsaSkPrivateKey {
+            flags,
+            handle,
+            reserved: vec![],
+            pin,
+            device_path,
+        }),
+        _ => PrivateKeyKind::Ed25519Sk(Ed25519SkPrivateKey {
+            flags,
+            handle,
+            reserved: vec![],
+            pin,
+            device_path,
+        }),
+    }
+}
 
 /// The attestation data, signature, and chain for a generated SSH key
 #[derive(Debug)]
@@ -39,7 +115,7 @@ pub struct FIDOSSHKey {
 
 impl U2FAttestation {
     /// Verify the attestation data, signature, and chain are valid
-    pub fn verify(&self) -> Result<ValidAttestation, crate::error::Error> {
+    pub fn verify(&self) -> Result<ValidAttestation, Error> {
         verify_auth_data(
             &self.auth_data,
             &self.auth_data_sig,

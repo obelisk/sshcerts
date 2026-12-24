@@ -1,10 +1,9 @@
 use crate::{
     error::Error,
     fido::{
-        generate::{FIDOSSHKey, U2FAttestation},
+        generate::{private_key_kind, FIDOSSHKey, U2FAttestation},
         AuthData,
     },
-    ssh::{EcdsaSkPrivateKey, Ed25519SkPrivateKey, PrivateKeyKind, PublicKeyKind},
     PrivateKey,
 };
 
@@ -20,6 +19,7 @@ use authenticator::ctap2::server::ResidentKeyRequirement;
 use authenticator::ctap2::server::UserVerificationRequirement;
 use authenticator::statecallback::StateCallback;
 use authenticator::Pin;
+use authenticator::StatusPinUv;
 use authenticator::StatusUpdate;
 use authenticator::{
     authenticatorservice::AuthenticatorService, ctap2::server::AuthenticationExtensionsClientInputs,
@@ -27,37 +27,18 @@ use authenticator::{
 use authenticator::{
     authenticatorservice::RegisterArgs, ctap2::server::PublicKeyCredentialUserEntity,
 };
-use authenticator::{crypto::COSEAlgorithm, StatusPinUv};
 
 use std::{
     sync::mpsc::{channel, RecvError},
     thread,
 };
 
-/// Generate a new SSH key on a FIDO/U2F device
-pub fn generate_new_ssh_key(
+pub(super) fn generate_key(
     application: &str,
     comment: &str,
     pin: Option<String>,
     _: Option<String>,
-) -> Result<FIDOSSHKey, Error> {
-    generate_key(application, comment, pin, COSEAlgorithm::EDDSA)
-}
-
-/// Generate a new P-384 SSH key on a FIDO/U2F device. Not all devices support this.
-pub fn generate_new_p384_ssh_key(
-    application: &str,
-    comment: &str,
-    pin: Option<String>,
-) -> Result<FIDOSSHKey, Error> {
-    generate_key(application, comment, pin, COSEAlgorithm::ES384)
-}
-
-fn generate_key(
-    application: &str,
-    comment: &str,
-    pin: Option<String>,
-    alg: COSEAlgorithm,
+    alg: i32,
 ) -> Result<FIDOSSHKey, Error> {
     let mut manager = match AuthenticatorService::new() {
         Ok(m) => m,
@@ -89,7 +70,9 @@ fn generate_key(
             name: Some(application.to_string()),
             display_name: None,
         },
-        pub_cred_params: vec![PublicKeyCredentialParameters { alg }],
+        pub_cred_params: vec![
+            PublicKeyCredentialParameters::try_from(alg).map_err(|_| Error::Unsupported)?
+        ],
         exclude_list: vec![],
         user_verification_req: UserVerificationRequirement::Discouraged,
         resident_key_req: ResidentKeyRequirement::Discouraged,
@@ -155,22 +138,13 @@ fn generate_key(
     let auth_data = AuthData::parse(&raw_auth_data)?;
 
     let pubkey = auth_data.ssh_public_key(application)?;
-    let kind = match pubkey.kind {
-        PublicKeyKind::Ecdsa(_) => PrivateKeyKind::EcdsaSk(EcdsaSkPrivateKey {
-            flags: auth_data.flags,
-            handle: auth_data.credential_id.clone(),
-            reserved: vec![],
-            pin,
-            device_path: None,
-        }),
-        _ => PrivateKeyKind::Ed25519Sk(Ed25519SkPrivateKey {
-            flags: auth_data.flags,
-            handle: auth_data.credential_id.clone(),
-            reserved: vec![],
-            pin,
-            device_path: None,
-        }),
-    };
+    let kind = private_key_kind(
+        &pubkey,
+        auth_data.flags,
+        auth_data.credential_id.clone(),
+        pin,
+        None,
+    );
 
     let private_key = PrivateKey {
         key_type: pubkey.key_type.clone(),

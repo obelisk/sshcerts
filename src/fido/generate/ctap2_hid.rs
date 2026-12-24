@@ -7,22 +7,28 @@ use ring::digest;
 use crate::{
     error::Error,
     fido::{
-        generate::{FIDOSSHKey, U2FAttestation},
+        generate::{private_key_kind, FIDOSSHKey, U2FAttestation, EDDSA, ES256},
         AuthData,
     },
-    ssh::{Ed25519SkPrivateKey, KeyType, PrivateKeyKind},
     PrivateKey,
 };
 
 use crate::fido::Error as FidoError;
 
-/// Generate a new SSH key on a FIDO/U2F device
-pub fn generate_new_ssh_key(
+pub(super) fn generate_key(
     application: &str,
     comment: &str,
     pin: Option<String>,
     device_path: Option<String>,
+    alg: i32,
 ) -> Result<FIDOSSHKey, Error> {
+    let key_type = match alg {
+        EDDSA => CredentialSupportedKeyType::Ed25519,
+        ES256 => CredentialSupportedKeyType::Ecdsa256,
+        // ctap-hid-fido2 doesn't support anything else
+        _ => return Err(Error::Unsupported),
+    };
+
     let device = if let Some(path) = &device_path {
         FidoKeyHid::new(&[HidParam::Path(path.to_string())], &Cfg::init())
     } else {
@@ -34,8 +40,7 @@ pub fn generate_new_ssh_key(
     };
 
     let challenge = verifier::create_challenge();
-    let args = MakeCredentialArgsBuilder::new(&application, &challenge)
-        .key_type(CredentialSupportedKeyType::Ed25519);
+    let args = MakeCredentialArgsBuilder::new(&application, &challenge).key_type(key_type);
 
     let args = if let Some(pin) = &pin {
         args.pin(pin)
@@ -62,21 +67,19 @@ pub fn generate_new_ssh_key(
         ret = ret | 0x80;
     }
 
-    let key_type = KeyType::from_name("sk-ssh-ed25519@openssh.com")?;
-    let kind = PrivateKeyKind::Ed25519Sk(Ed25519SkPrivateKey {
-        flags: ret,
-        handle: att.credential_descriptor.id.clone(),
-        reserved: vec![],
+    let pubkey = AuthData::parse(&att.auth_data)?.ssh_public_key(application)?;
+    let kind = private_key_kind(
+        &pubkey,
+        ret,
+        att.credential_descriptor.id.clone(),
         pin,
         device_path,
-    });
-
-    let auth_data = AuthData::parse(&att.auth_data)?;
+    );
 
     let private_key = PrivateKey {
-        key_type,
+        key_type: pubkey.key_type.clone(),
         kind,
-        pubkey: auth_data.ssh_public_key(application)?,
+        pubkey,
         magic: 0x0,
         comment: comment.to_string(),
     };
