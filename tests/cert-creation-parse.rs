@@ -152,27 +152,18 @@ fn create_and_reparse_sign_parse_verify_ed25519ca() {
 }
 
 #[test]
-fn parsed_certificate_with_reserved_data_accepts_its_signature() {
+fn reserved_data_survives_signing_and_reparsing() {
     let ssh_pubkey = PublicKey::from_string(ECDSA384_SSH_PUBLIC_KEY).unwrap();
     let ca_pubkey = PublicKey::from_string(ECDSA256_SSH_PUBLIC_KEY).unwrap();
-    let ssh_string = |v: &[u8]| [&(v.len() as u32).to_be_bytes()[..], v].concat();
 
-    // The builder leaves reserved empty, so put some data in by hand
-    let mut data = Certificate::builder(&ssh_pubkey, CertType::User, &ca_pubkey)
-        .unwrap()
-        .tbs_certificate();
-    let ca_field = ssh_string(&ca_pubkey.encode());
-    data.truncate(data.len() - ca_field.len() - 4);
-    data.extend(ssh_string(b"reserved"));
-    data.extend(ca_field);
-    let signature = test_ecdsa256_signer(&data).unwrap();
-    data.extend(ssh_string(&signature));
+    let mut cert = Certificate::builder(&ssh_pubkey, CertType::User, &ca_pubkey).unwrap();
+    cert.reserved = b"reserved".to_vec();
+    let signature = test_ecdsa256_signer(&cert.tbs_certificate()).unwrap();
+    let cert = cert.add_signature(&signature).unwrap();
 
-    let cert = Certificate::from_bytes(&data).unwrap();
-    assert_eq!(cert.reserved, b"reserved");
-
-    let signed = cert.clone().add_signature(&cert.signature).unwrap();
-    assert_eq!(signed, cert);
+    let parsed = Certificate::from_bytes(&cert.serialized).unwrap();
+    assert_eq!(parsed, cert);
+    assert!(parsed.clone().add_signature(&parsed.signature).is_ok());
 }
 
 #[test]
