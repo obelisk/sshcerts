@@ -57,6 +57,12 @@ fn touch_policy_requirement(touch_policy: TouchPolicy) -> TouchRequirement {
     }
 }
 
+fn common_name_to_name(common_name: &str) -> der::Result<Name> {
+    // `Name::from_str` parses its input, so hex escape every byte to keep it literal.
+    let escaped: String = common_name.bytes().map(|b| format!("\\{:02x}", b)).collect();
+    Name::from_str(&format!("CN={}", escaped))
+}
+
 impl CSRSigner {
     /// Create a new certificate signer based on a Yubikey serial
     /// and slot
@@ -344,6 +350,9 @@ impl super::Yubikey {
         touch_policy: TouchPolicy,
         pin_policy: PinPolicy,
     ) -> Result<PublicKey> {
+        // Build the name first so a failure can't leave a new key without a certificate.
+        let subject = common_name_to_name(common_name)
+            .map_err(|e| Error::InternalYubiKeyError(format!("Invalid common name: {}", e)))?;
         let key_info =
             yubikey::piv::generate(&mut self.yk, *slot, KT::ALGORITHM, pin_policy, touch_policy)?;
         // Generate a self-signed certificate for the new key.
@@ -352,7 +361,7 @@ impl super::Yubikey {
             *slot,
             SerialNumber::new(&[0; 20]).unwrap(),
             Validity::from_now(std::time::Duration::new(3600 * 24 * 3650, 0)).unwrap(),
-            Name::from_str(&format!("CN={}", common_name)).unwrap(),
+            subject,
             key_info,
             |_builder| Ok(()),
         )?;
@@ -422,6 +431,7 @@ impl super::Yubikey {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use x509_cert::der::{Tag, Tagged};
 
     #[test]
     fn touch_policy_requirement_maps_known_policies() {
@@ -441,5 +451,32 @@ mod tests {
             touch_policy_requirement(TouchPolicy::Default),
             TouchRequirement::NotRequired
         );
+    }
+
+    #[test]
+    fn common_name_is_taken_literally() {
+        for text in [
+            "John Smith",
+            "R&D <x>",
+            "a;b",
+            "k=v",
+            " é漢 ",
+            "",
+            "Smith, John",
+            "ops+oncall",
+            r"back\slash",
+            r"a\,b",
+            r"trail\",
+            "#hash",
+            "a,O=b",
+            "a+UID=root",
+        ] {
+            let name = common_name_to_name(text).expect(text);
+            let attributes: Vec<_> = name.iter().collect();
+            assert_eq!((name.len(), attributes.len()), (1, 1), "{}", text);
+            assert_eq!(attributes[0].oid.to_string(), "2.5.4.3");
+            assert_eq!(attributes[0].value.tag(), Tag::Utf8String);
+            assert_eq!(attributes[0].value.value(), text.as_bytes(), "{}", text);
+        }
     }
 }
