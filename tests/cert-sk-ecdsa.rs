@@ -1,4 +1,4 @@
-use sshcerts::ssh::Certificate;
+use sshcerts::ssh::{Certificate, KeyType};
 
 #[test]
 fn parse_ed15519_signed_by_sk_ecdsa() {
@@ -13,4 +13,10 @@ fn parse_ed15519_signed_by_sk_ecdsa() {
         cert.signature_key.fingerprint().hash,
         "Ylfgx0U2M9/IVN0+b5/IxdNeVCotsdrRZ5lu5FG2ouc"
     );
+}
+
+#[test]
+fn sk_ecdsa_cert_short_name() {
+    let key_type = KeyType::from_name("sk-ecdsa-sha2-nistp256-cert-v01@openssh.com").unwrap();
+    assert_eq!(key_type.short_name, "ECDSA-SK-CERT");
 }
