@@ -60,6 +60,32 @@ fn check_basic_parsing_rsa_sha2_512() {
 }
 
 #[test]
+fn check_verification_ssh_keygen_variants() {
+    let armored = include_str!("signatures/ed25519_1_Test.sig").trim_end();
+    let (header, rest) = armored.split_once('\n').unwrap();
+    let (body, footer) = rest.rsplit_once('\n').unwrap();
+
+    // Replace the empty reserved field with a byte that isn't UTF-8
+    let mut blob = base64::decode(body.replace('\n', "")).unwrap();
+    let reserved = blob.windows(4).position(|w| w == b"file").unwrap() + 4;
+    blob.splice(reserved..reserved + 4, [0, 0, 0, 1, 0xff].iter().copied());
+
+    let variants = [
+        format!("{} trailing text", armored),
+        format!("{}trailing text", armored),
+        format!("{}\n{} \n{}", header, body.replace('\n', " \n"), footer),
+        format!("{}\n{} \t{}\n{}", header, &body[..10], &body[10..], footer),
+        format!("{}\n{}\n{}", header, base64::encode(&blob), footer),
+    ];
+
+    let message = include_bytes!("messages/Test");
+    for variant in &variants {
+        let signature = SshSignature::from_armored_string(variant).expect(variant);
+        VerifiedSshSignature::from_ssh_signature(message, signature, "file", None).expect(variant);
+    }
+}
+
+#[test]
 fn check_verification_ed25519() {
     let signature =
         SshSignature::from_armored_string(include_str!("signatures/ed25519_1_Test.sig")).unwrap();
@@ -273,32 +299,6 @@ fn check_verification_sk_ed25519_pubkey_file() {
         Some(public_key),
     )
     .expect("Failed to verify signature");
-}
-
-#[test]
-fn check_verification_ssh_keygen_variants() {
-    let armored = include_str!("signatures/ed25519_1_Test.sig").trim_end();
-    let (header, rest) = armored.split_once('\n').unwrap();
-    let (body, footer) = rest.rsplit_once('\n').unwrap();
-
-    // Replace the empty reserved field with a byte that isn't UTF-8
-    let mut blob = base64::decode(body.replace('\n', "")).unwrap();
-    let reserved = blob.windows(4).position(|w| w == b"file").unwrap() + 4;
-    blob.splice(reserved..reserved + 4, [0, 0, 0, 1, 0xff].iter().copied());
-
-    let variants = [
-        format!("{} trailing text", armored),
-        format!("{}trailing text", armored),
-        format!("{}\n{} \n{}", header, body.replace('\n', " \n"), footer),
-        format!("{}\n{} \t{}\n{}", header, &body[..10], &body[10..], footer),
-        format!("{}\n{}\n{}", header, base64::encode(&blob), footer),
-    ];
-
-    let message = include_bytes!("messages/Test");
-    for variant in &variants {
-        let signature = SshSignature::from_armored_string(variant).expect(variant);
-        VerifiedSshSignature::from_ssh_signature(message, signature, "file", None).expect(variant);
-    }
 }
 
 #[test]
