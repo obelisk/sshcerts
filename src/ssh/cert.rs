@@ -89,13 +89,14 @@ pub struct Certificate {
     /// Critical options of the certificate. Generally used to
     /// control features which restrict access.
     ///
-    /// Parsing accepts unrecognized names, so callers must reject any critical
-    /// option they do not enforce.
+    /// We don't reject option names we don't recognize, so if you are enforcing
+    /// these you will need to reject unknown ones yourself.
     pub critical_options: HashMap<String, String>,
 
-    /// Certificate extensions encoded as flags or single UTF-8 strings.
-    /// Custom extensions with other encodings are omitted from this map
-    /// and preserved in [`Self::serialized`].
+    /// Certificate extensions. Extensions are usually used to
+    /// enable features that grant access. Custom extensions whose value isn't
+    /// empty or a single string are left out of this map, but are still part of
+    /// [`Self::serialized`].
     pub extensions: HashMap<String, String>,
 
     /// The `reserved` field is currently unused and is ignored in this version of the protocol.
@@ -388,9 +389,10 @@ impl Certificate {
         self
     }
 
-    /// Rebuild the data to sign from the certificate fields.
-    /// This omits custom values that [`Self::extensions`] cannot represent.
-    /// Use [`Self::serialized`] to export the original signed certificate.
+    /// Get the certificate data without the signature field at the end. This is
+    /// rebuilt from the certificate fields, so it won't include any extensions
+    /// that were left out of [`Self::extensions`]. Use [`Self::serialized`] if
+    /// you want to export the original certificate.
     pub fn tbs_certificate(&self) -> Vec<u8> {
         let mut writer = Writer::new();
         let kt_name = self.key_type.as_cert_name();
@@ -472,8 +474,9 @@ enum OptionKind {
 }
 
 impl OptionKind {
-    // Critical options restrict access, so never skip one.
-    // Known extensions stay strict: an unreadable value rejects the certificate.
+    // We can't skip a critical option we fail to read, since it restricts what
+    // the certificate can do. We also reject extensions we know about if their
+    // value can't be read.
     fn is_custom_extension(&self, name: &str) -> bool {
         matches!(self, Self::Extension)
             && name != "no-touch-required"
@@ -498,8 +501,9 @@ fn read_options(buf: &[u8], kind: OptionKind) -> Result<HashMap<String, String>>
                 options.insert(name, value);
             }
             Err(_) if kind.is_custom_extension(&name) => {
-                // Third parties may use other encodings, so don't reject the
-                // certificate. Remember the name so a duplicate still fails.
+                // Others can define their own extensions in whatever format they
+                // like, so we don't reject the certificate. We still remember
+                // the name so that we catch duplicates.
                 ignored_names.insert(name);
             }
             Err(err) => return Err(err),

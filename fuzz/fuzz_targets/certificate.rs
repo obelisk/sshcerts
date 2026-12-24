@@ -24,14 +24,15 @@ fuzz_target!(|input: (u8, bool, String, Vec<String>, Options, Options)| {
         .set_principals(&principals)
         .set_critical_options(options)
         .set_extensions(extensions);
-    // Keep the signed input reproducible and match the empty reserved field on the wire.
+    // Zero the nonce so runs are reproducible, and clear the reserved field
+    // since it's always written out empty.
     cert.nonce.fill(0);
     cert.reserved.clear();
     let cert = cert.sign(&KEYS.ca).unwrap();
 
     assert_eq!(Certificate::from_bytes(&cert.serialized).unwrap(), cert);
     let mut text = Certificate::from_string(&cert.to_string()).unwrap();
-    // The optional comment only exists in the text representation.
+    // Only the text format has a comment, so drop it before comparing.
     text.comment = None;
     assert_eq!(text, cert);
 });

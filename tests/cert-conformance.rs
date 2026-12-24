@@ -71,7 +71,8 @@ fn signed_certificates_round_trip_as_bytes_and_text() {
 
 #[test]
 fn skip_unsupported_extension_and_preserve_the_signed_certificate() {
-    // department@example.com contains two SSH strings, followed by the permit-pty flag.
+    // The department@example.com extension holds two strings, which we can't
+    // read, but we should still get the permit-pty flag that follows it.
     let line = include_str!("certs/custom-extension-cert.pub").trim_end();
     let text = Certificate::from_string(line).unwrap();
     assert!(!text.extensions.contains_key("department@example.com"));
@@ -84,7 +85,7 @@ fn skip_unsupported_extension_and_preserve_the_signed_certificate() {
 
 #[test]
 fn reject_duplicate_name_after_an_unsupported_extension() {
-    // The same department@example.com extension appears again as a flag.
+    // Here department@example.com shows up a second time, as a flag.
     let line = include_str!("certs/duplicate-custom-extension-cert.pub");
     assert!(matches!(
         Certificate::from_string(line),
