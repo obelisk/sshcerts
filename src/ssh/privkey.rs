@@ -668,6 +668,9 @@ impl PrivateKey {
         let m2 = reader.read_u32()?;
 
         if m1 != m2 {
+            if cipher_name != "none" {
+                return Err(Error::IncorrectPassphrase);
+            }
             return Err(Error::InvalidFormat);
         }
 

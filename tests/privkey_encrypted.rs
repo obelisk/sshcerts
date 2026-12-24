@@ -200,9 +200,8 @@ gj+HqUxSiAOuRA5cDU+SykIfb7TLvteZOpl2I=
 -----END OPENSSH PRIVATE KEY-----"#;
 
     let privkey = PrivateKey::from_string_with_passphrase(privkey, Some(format!("Test")));
-    match &privkey {
-        Ok(_) => (),
-        Err(e) => println!("{}", e),
-    };
-    assert!(privkey.is_err());
+    assert!(matches!(
+        privkey,
+        Err(sshcerts::error::Error::IncorrectPassphrase)
+    ));
 }

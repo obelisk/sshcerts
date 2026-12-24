@@ -33,6 +33,9 @@ pub enum Error {
     EncryptedPrivateKey,
     /// An encrypted private key was supplied but the encryption method is not supported
     EncryptedPrivateKeyNotSupported,
+    /// The passphrase could not decrypt the private key. Damaged encrypted data
+    /// gives this error too, as it can't be told apart from a wrong passphrase.
+    IncorrectPassphrase,
     /// The key type is unknown
     UnknownKeyType(String),
     /// The curve in an ECC public/private key/signature is unknown
@@ -68,6 +71,7 @@ impl fmt::Display for Error {
             Error::SigningError => write!(f, "Could not sign data"),
             Error::EncryptedPrivateKey => write!(f, "Encountered encrypted private key with no decryption key"),
             Error::EncryptedPrivateKeyNotSupported => write!(f, "This method of private key encryption is not supported or sshcerts was not compiled with encrypted private key support"),
+            Error::IncorrectPassphrase => write!(f, "Incorrect passphrase or damaged private key"),
             Error::UnknownKeyType(ref v) => write!(f, "Unknown key type {}", v),
             Error::UnknownCurve(ref v) => write!(f, "Unknown curve {}", v),
             Error::ParsingError => write!(f, "Could not parse the data provided"),
