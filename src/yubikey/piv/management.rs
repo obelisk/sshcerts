@@ -344,7 +344,8 @@ impl super::Yubikey {
         touch_policy: TouchPolicy,
         pin_policy: PinPolicy,
     ) -> Result<PublicKey> {
-        // Parse the name first, so a bad one can't leave a new key without a certificate.
+        // Make sure the name is valid before we generate the key, otherwise we'd be
+        // left with a new key and no certificate for it.
         let subject = Name::from_str(&format!("CN={}", common_name)).map_err(|_| {
             Error::InternalYubiKeyError(format!("Invalid common name: {}", common_name))
         })?;
