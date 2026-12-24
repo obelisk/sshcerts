@@ -298,7 +298,9 @@ pub(crate) fn verify_signature(
                 "ecdsa-sha2-nistp256" | "sk-ecdsa-sha2-nistp256@openssh.com" => {
                     (&ECDSA_P256_SHA256_FIXED, 32)
                 }
-                "ecdsa-sha2-nistp384" => (&ECDSA_P384_SHA384_FIXED, 48),
+                "ecdsa-sha2-nistp384" | "sk-ecdsa-sha2-nistp384@openssh.com" => {
+                    (&ECDSA_P384_SHA384_FIXED, 48)
+                }
                 _ => return Err(Error::KeyTypeMismatch),
             };
 

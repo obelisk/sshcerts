@@ -2,7 +2,7 @@ use std::env;
 
 use clap::{Arg, Command};
 
-use sshcerts::fido::generate::generate_new_ssh_key;
+use sshcerts::fido::generate::generate_new_ed25519_ssh_key;
 
 use std::fs::File;
 
@@ -50,7 +50,7 @@ fn main() {
         None
     };
 
-    match generate_new_ssh_key("ssh:test_sk_key", "new-fido-sshkey", pin, device_path) {
+    match generate_new_ed25519_ssh_key("ssh:test_sk_key", "new-fido-sshkey", pin, device_path) {
         Ok(key) => {
             println!("{:#}", key.private_key.pubkey);
 

@@ -242,6 +242,22 @@ impl KeyType {
                 is_sk: true,
                 kind: KeyTypeKind::Ecdsa,
             },
+            "sk-ecdsa-sha2-nistp384@openssh.com" => KeyType {
+                name: "sk-ecdsa-sha2-nistp384@openssh.com",
+                plain: "sk-ecdsa-sha2-nistp384@openssh.com",
+                short_name: "ECDSA384-SK",
+                is_cert: false,
+                is_sk: true,
+                kind: KeyTypeKind::Ecdsa,
+            },
+            "sk-ecdsa-sha2-nistp384-cert-v01@openssh.com" => KeyType {
+                name: "sk-ecdsa-sha2-nistp384-cert-v01@openssh.com",
+                plain: "sk-ecdsa-sha2-nistp384@openssh.com",
+                short_name: "ECDSA384-SK-CERT",
+                is_cert: true,
+                is_sk: true,
+                kind: KeyTypeKind::Ecdsa,
+            },
             _ => return Err(Error::UnknownKeyType(name.to_string())),
         };
         Ok(kt)

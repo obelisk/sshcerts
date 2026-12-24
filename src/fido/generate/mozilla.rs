@@ -1,10 +1,9 @@
 use crate::{
     error::Error,
     fido::{
-        generate::{FIDOSSHKey, U2FAttestation},
+        generate::{private_key_kind, FIDOSSHKey, U2FAttestation},
         AuthData,
     },
-    ssh::{Ed25519SkPrivateKey, KeyType, PrivateKeyKind},
     PrivateKey,
 };
 
@@ -20,6 +19,7 @@ use authenticator::ctap2::server::ResidentKeyRequirement;
 use authenticator::ctap2::server::UserVerificationRequirement;
 use authenticator::statecallback::StateCallback;
 use authenticator::Pin;
+use authenticator::StatusPinUv;
 use authenticator::StatusUpdate;
 use authenticator::{
     authenticatorservice::AuthenticatorService, ctap2::server::AuthenticationExtensionsClientInputs,
@@ -27,19 +27,18 @@ use authenticator::{
 use authenticator::{
     authenticatorservice::RegisterArgs, ctap2::server::PublicKeyCredentialUserEntity,
 };
-use authenticator::{crypto::COSEAlgorithm, StatusPinUv};
 
 use std::{
     sync::mpsc::{channel, RecvError},
     thread,
 };
 
-/// Generate a new SSH key on a FIDO/U2F device
-pub fn generate_new_ssh_key(
+pub(super) fn generate_key(
     application: &str,
     comment: &str,
     pin: Option<String>,
     _: Option<String>,
+    alg: i32,
 ) -> Result<FIDOSSHKey, Error> {
     let mut manager = match AuthenticatorService::new() {
         Ok(m) => m,
@@ -71,9 +70,9 @@ pub fn generate_new_ssh_key(
             name: Some(application.to_string()),
             display_name: None,
         },
-        pub_cred_params: vec![PublicKeyCredentialParameters {
-            alg: COSEAlgorithm::EDDSA,
-        }],
+        pub_cred_params: vec![
+            PublicKeyCredentialParameters::try_from(alg).map_err(|_| Error::Unsupported)?
+        ],
         exclude_list: vec![],
         user_verification_req: UserVerificationRequirement::Discouraged,
         resident_key_req: ResidentKeyRequirement::Discouraged,
@@ -138,19 +137,19 @@ pub fn generate_new_ssh_key(
 
     let auth_data = AuthData::parse(&raw_auth_data)?;
 
-    let key_type = KeyType::from_name("sk-ssh-ed25519@openssh.com")?;
-    let kind = PrivateKeyKind::Ed25519Sk(Ed25519SkPrivateKey {
-        flags: auth_data.flags,
-        handle: auth_data.credential_id.clone(),
-        reserved: vec![],
+    let pubkey = auth_data.ssh_public_key(application)?;
+    let kind = private_key_kind(
+        &pubkey,
+        auth_data.flags,
+        auth_data.credential_id.clone(),
         pin,
-        device_path: None,
-    });
+        None,
+    );
 
     let private_key = PrivateKey {
-        key_type,
+        key_type: pubkey.key_type.clone(),
         kind,
-        pubkey: auth_data.ssh_public_key(application)?,
+        pubkey,
         magic: 0x0,
         comment: comment.to_string(),
     };

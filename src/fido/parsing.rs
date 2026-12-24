@@ -176,14 +176,13 @@ impl AuthData {
                         })?
                     }
                     -2 | -3 => {
-                        parsed_key.key = decoder
-                            .bytes()
-                            .map_err(|_| {
-                                Error::FidoError(super::Error::CborFormat(
-                                    "Could not bytes for key -2|-3 (key)".to_owned(),
-                                ))
-                            })?
-                            .to_vec()
+                        let value = decoder.bytes().map_err(|_| {
+                            Error::FidoError(super::Error::CborFormat(
+                                "Could not bytes for key -2|-3 (key)".to_owned(),
+                            ))
+                        })?;
+                        // ECDSA keys have both X (-2) and Y (-3) so we need to keep both
+                        parsed_key.key.extend(value);
                     }
                     x => decoder.undefined().map_err(|e| {
                         Error::FidoError(super::Error::CborFormat(format!(
@@ -215,15 +214,20 @@ impl AuthData {
     pub fn ssh_public_key(&self, app: &str) -> Result<PublicKey, Error> {
         let (kind, key_type) = match self.cose_key.algorithm {
             // ECDSA
-            -7 => {
+            -7 | -35 => {
+                let curve = match self.cose_key.algorithm {
+                    -7 => "nistp256",
+                    _ => "nistp384",
+                };
                 let k = EcdsaPublicKey {
-                    curve: Curve::from_identifier("nistp256").unwrap(),
-                    key: self.cose_key.key.clone(),
+                    curve: Curve::from_identifier(curve).unwrap(),
+                    // SSH wants a 0x04 in front of X and Y because the point is uncompressed
+                    key: [&[0x04], self.cose_key.key.as_slice()].concat(),
                     sk_application: Some(app.to_owned()),
                 };
                 (
                     PublicKeyKind::Ecdsa(k),
-                    KeyType::from_name("sk-ecdsa-sha2-nistp256@openssh.com").unwrap(),
+                    KeyType::from_name(&format!("sk-ecdsa-sha2-{curve}@openssh.com")).unwrap(),
                 )
             }
 
