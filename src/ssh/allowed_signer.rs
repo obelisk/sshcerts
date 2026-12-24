@@ -476,9 +476,14 @@ fn parse_timestamp(s: &str) -> Option<i64> {
         match datetime.and_local_timezone(Local) {
             LocalResult::Single(dt) => dt.timestamp(),
             LocalResult::Ambiguous(a, b) => {
-                // Chrono also calls the second that ends an overlap ambiguous, though it happens once.
+                // Chrono also calls the second that ends an overlap ambiguous, though it
+                // happens only once, at the later instant.
                 let first = a.min(b);
-                if first.with_timezone(&Local).naive_local() == datetime { first } else { a.max(b) }.timestamp()
+                if first.with_timezone(&Local).naive_local() == datetime {
+                    first.timestamp()
+                } else {
+                    a.max(b).timestamp()
+                }
             }
             LocalResult::None => {
                 let before = Local.offset_from_utc_datetime(&(datetime - Duration::days(1)));
