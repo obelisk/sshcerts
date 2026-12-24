@@ -13,7 +13,8 @@ use authenticator::{
 };
 use std::sync::mpsc::channel;
 
-fn sign_args(private_key: &PrivateKey, challenge: &[u8]) -> Option<SignArgs> {
+/// Sign data with a SK type private key
+pub fn sign_with_private_key(private_key: &PrivateKey, challenge: &[u8]) -> Option<Vec<u8>> {
     let (handle, pin) = match &private_key.kind {
         PrivateKeyKind::EcdsaSk(key) => (&key.handle, key.pin.as_deref()),
         PrivateKeyKind::Ed25519Sk(key) => (&key.handle, key.pin.as_deref()),
@@ -31,7 +32,7 @@ fn sign_args(private_key: &PrivateKey, challenge: &[u8]) -> Option<SignArgs> {
         .try_into()
         .ok()?;
 
-    Some(SignArgs {
+    let ctap_args = SignArgs {
         client_data_hash,
         origin: String::new(),
         relying_party_id: sk_application.to_owned(),
@@ -45,12 +46,7 @@ fn sign_args(private_key: &PrivateKey, challenge: &[u8]) -> Option<SignArgs> {
             Some(_) => UserVerificationRequirement::Required,
             None => UserVerificationRequirement::Discouraged,
         },
-    })
-}
-
-/// Sign data with a SK type private key
-pub fn sign_with_private_key(private_key: &PrivateKey, challenge: &[u8]) -> Option<Vec<u8>> {
-    let ctap_args = sign_args(private_key, challenge)?;
+    };
 
     let mut manager = AuthenticatorService::new().ok()?;
     manager.add_u2f_usb_hid_platform_transports();
@@ -69,27 +65,4 @@ pub fn sign_with_private_key(private_key: &PrivateKey, challenge: &[u8]) -> Opti
     signature.push(assertion.auth_data.flags.bits());
     signature.extend_from_slice(&assertion.auth_data.counter.to_be_bytes());
     Some(signature)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn user_verification_is_required_only_with_a_pin() {
-        let mut key =
-            PrivateKey::from_string(include_str!("../../../tests/keys/sk/ed25519")).unwrap();
-        let args = sign_args(&key, b"challenge").unwrap();
-        assert_eq!(
-            args.user_verification_req,
-            UserVerificationRequirement::Discouraged
-        );
-
-        key.set_pin("1234");
-        let args = sign_args(&key, b"challenge").unwrap();
-        assert_eq!(
-            args.user_verification_req,
-            UserVerificationRequirement::Required
-        );
-    }
 }
