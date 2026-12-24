@@ -9,16 +9,6 @@ Support for encrypted private keys in available with the `encrypted-keys` featur
 
 Finally there is the x509 module for doing some strange things like getting the SSH public key from an x509 certificate. This is automatically included when using the Yubikey feature but can be enabled separately with `x509-support`
 
-## Key generation and signing with FIDO and PIV
-
-| SSH algorithm | FIDO | YubiKey PIV |
-|---------------|------|-------------|
-| Ed25519       | Yes  | No          |
-| ECDSA P-256   | Yes  | Yes         |
-| ECDSA P-384   | Yes  | Yes         |
-
-FIDO enrollment requires trusted Yubico attestation and, for P-384, the default `fido-support-mozilla` backend.
-
 ## Builds
 ![macOS and Ubuntu Builds](https://github.com/obelisk/sshcerts/workflows/macOS%20+%20Ubuntu/badge.svg)
 
