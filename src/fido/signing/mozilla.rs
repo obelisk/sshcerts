@@ -48,15 +48,15 @@ pub fn sign_with_private_key(private_key: &PrivateKey, challenge: &[u8]) -> Opti
         relying_party_id: sk_application.clone(),
         allow_list,
         extensions: AuthenticationExtensionsClientInputs::default(),
-        pin,
-        user_presence_req: true,
-        use_ctap1_fallback: false,
         // The PIN isn't used when this is Discouraged, so we have to require
         // verification if we were given one.
         user_verification_req: match pin {
             Some(_) => UserVerificationRequirement::Required,
             None => UserVerificationRequirement::Discouraged,
         },
+        pin,
+        user_presence_req: true,
+        use_ctap1_fallback: false,
     };
 
     let mut manager = match AuthenticatorService::new() {
@@ -70,7 +70,9 @@ pub fn sign_with_private_key(private_key: &PrivateKey, challenge: &[u8]) -> Opti
         sign_tx.send(rv).unwrap();
     }));
 
-    let (status_tx, _status_rx) = channel::<StatusUpdate>();
+    // If the PIN is wrong the library waits for us to send another one. We never do, so
+    // we have to drop the receiver or we'd wait forever.
+    let (status_tx, _) = channel::<StatusUpdate>();
     if let Err(e) = manager.sign(
         15_000,
         ctap_args.clone().into(),
