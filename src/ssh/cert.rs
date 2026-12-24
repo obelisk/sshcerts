@@ -6,7 +6,12 @@ use std::path::Path;
 
 use ring::rand::{SecureRandom, SystemRandom};
 
-use super::{keytype::KeyType, pubkey::PublicKey, reader::Reader, writer::Writer};
+use super::{
+    keytype::KeyType,
+    pubkey::{read_comment, PublicKey},
+    reader::Reader,
+    writer::Writer,
+};
 use super::{signature, SSHCertificateSigner};
 use crate::{error::Error, Result};
 
@@ -151,7 +156,7 @@ impl Certificate {
 
         let outer_kt = KeyType::from_name(iter.next().ok_or(Error::InvalidFormat)?)?;
         let data = iter.next().ok_or(Error::InvalidFormat)?;
-        let comment = iter.next().map(String::from);
+        let comment = read_comment(s, data);
         let decoded = base64::decode(data)?;
 
         let mut cert = Certificate::from_bytes(&decoded)?;

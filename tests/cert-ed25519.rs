@@ -10,8 +10,11 @@ fn parse_ed25519_key_signed_by_ed25519_ca() {
         "F8fjQjhPiIQoIpSZUQJCrjBCqLOanQPT9T2VDzoYySAAAAFMAAAALc3NoLWVkMjU1MTkAAABAQQtSUBHzgzLEYLcuYmtZlVz2guW9141tmzSjWnDKrPv07r2W0BB",
         "cMvF5LlgHwzQN3iY4gfCrfaUF6UW58P/ADg== obelisk@exclave.lan");
 
-    let cert = Certificate::from_string(cert);
-    assert!(cert.is_ok());
+    let cert = Certificate::from_string(&format!("{cert} on laptop\nnot a comment"));
+    assert_eq!(
+        cert.unwrap().comment.as_deref(),
+        Some("obelisk@exclave.lan on laptop")
+    );
 }
 
 #[test]
