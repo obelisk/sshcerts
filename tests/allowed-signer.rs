@@ -11,6 +11,8 @@ fn signer(principals: &[&str]) -> AllowedSigner {
     AllowedSigner {
         principals: principals.iter().map(|p| p.to_string()).collect(),
         cert_authority: false,
+        touch_required: false,
+        verify_required: false,
         namespaces: None,
         valid_after: None,
         valid_before: None,
@@ -137,6 +139,10 @@ fn reject_invalid_options() {
     for options in [
         r#"cert-authority namespaces="git""#,
         r#"cert-authority="x""#,
+        r#"touch-required="yes""#,
+        r#"no-touch-required="yes""#,
+        r#"verify-required="yes""#,
+        r#"no-verify-required="yes""#,
         "cert-authority,",
         r#"namespaceé="git""#,
         "namespaces=git",
@@ -162,6 +168,27 @@ fn reject_invalid_options() {
         parse(r#"valid-before="20240505",valid-after="20240505""#),
         Err(Error::InvalidAllowedSigner(ParseError::InvalidTimestamps))
     ));
+}
+
+#[test]
+fn parse_security_key_options() {
+    // Names ignore case and the last of each pair wins.
+    for (options, touch_required, verify_required) in [
+        ("Touch-Required", true, false),
+        ("verify-required,verify-required", false, true),
+        ("no-touch-required,no-verify-required,touch-required,VERIFY-REQUIRED", true, true),
+        ("touch-required,verify-required,NO-TOUCH-REQUIRED,no-verify-required", false, false),
+    ] {
+        let parsed = AllowedSigner::from_string(&format!("alice {options} {KEY}")).unwrap();
+        let expected = AllowedSigner {
+            touch_required,
+            verify_required,
+            ..signer(&["alice"])
+        };
+        assert_eq!(parsed, expected, "{options}");
+        let written = parsed.to_line().unwrap();
+        assert_eq!(AllowedSigner::from_string(&written).unwrap(), expected);
+    }
 }
 
 #[test]

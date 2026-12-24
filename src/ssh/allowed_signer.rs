@@ -60,6 +60,25 @@ pub struct AllowedSigner {
     /// Indicates that this key is accepted as a CA.
     pub cert_authority: bool,
 
+    /// Signatures made with a security key must show that the user touched it.
+    ///
+    /// This library doesn't check this. When this is true, the caller must reject a
+    /// security key signature unless bit `0x01` (user presence) is set in its flags
+    /// byte, which follows the signature string in
+    /// [`SshSignature::signature`](super::SshSignature::signature). As in OpenSSH,
+    /// signatures from other keys have no flags and aren't affected.
+    pub touch_required: bool,
+
+    /// Signatures made with a security key must show that it verified the user,
+    /// for example with a PIN.
+    ///
+    /// This library doesn't check this. When this is true, the caller must reject a
+    /// security key signature unless bit `0x04` (user verification) is set in its flags
+    /// byte, which follows the signature string in
+    /// [`SshSignature::signature`](super::SshSignature::signature). As in OpenSSH,
+    /// signatures from other keys have no flags and aren't affected.
+    pub verify_required: bool,
+
     /// Specifies a list of namespaces that are accepted for this key.
     pub namespaces: Option<Vec<String>>,
 
@@ -115,6 +134,8 @@ impl AllowedSigner {
         let mut signer = Self {
             principals,
             cert_authority: false,
+            touch_required: false,
+            verify_required: false,
             namespaces: None,
             valid_after: None,
             valid_before: None,
@@ -155,6 +176,10 @@ impl AllowedSigner {
             // OpenSSH skips empty options between commas.
             ("", None) => {}
             ("cert-authority", None) => self.cert_authority = true,
+            ("touch-required", None) => self.touch_required = true,
+            ("no-touch-required", None) => self.touch_required = false,
+            ("verify-required", None) => self.verify_required = true,
+            ("no-verify-required", None) => self.verify_required = false,
             ("namespaces", Some(value)) => {
                 if self.namespaces.is_some() {
                     return Err(ParseError::DuplicateOptions(name.to_owned()));
@@ -230,6 +255,12 @@ impl AllowedSigner {
         let mut options = Vec::new();
         if self.cert_authority {
             options.push("cert-authority".to_string());
+        }
+        if self.touch_required {
+            options.push("touch-required".to_string());
+        }
+        if self.verify_required {
+            options.push("verify-required".to_string());
         }
         if let Some(namespaces) = &self.namespaces {
             let value = format_namespaces(namespaces);
