@@ -642,6 +642,10 @@ impl PrivateKey {
                 let salt = enc_reader.read_bytes()?;
                 let rounds = enc_reader.read_u32()?;
                 let mut output = [0; 48];
+                // bcrypt_pbkdf rejects an empty passphrase with an unrelated error
+                if passphrase.is_empty() {
+                    return Err(Error::IncorrectPassphrase);
+                }
                 if bcrypt_pbkdf(passphrase.as_str(), &salt, rounds, &mut output).is_err() {
                     return Err(Error::InvalidFormat);
                 }

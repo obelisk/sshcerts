@@ -199,9 +199,11 @@ oVhmOX/jGK2MRLusepo1tF98kou01dbVTKiZYdxrCffJDYj2H2LrtWqR2sf19mhUY0OrW8
 gj+HqUxSiAOuRA5cDU+SykIfb7TLvteZOpl2I=
 -----END OPENSSH PRIVATE KEY-----"#;
 
-    let privkey = PrivateKey::from_string_with_passphrase(privkey, Some(format!("Test")));
-    assert!(matches!(
-        privkey,
-        Err(sshcerts::error::Error::IncorrectPassphrase)
-    ));
+    for passphrase in ["Test", ""] {
+        let result = PrivateKey::from_string_with_passphrase(privkey, Some(passphrase.to_string()));
+        assert!(matches!(
+            result,
+            Err(sshcerts::error::Error::IncorrectPassphrase)
+        ));
+    }
 }
