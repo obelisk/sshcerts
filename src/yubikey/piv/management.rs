@@ -344,6 +344,11 @@ impl super::Yubikey {
         touch_policy: TouchPolicy,
         pin_policy: PinPolicy,
     ) -> Result<PublicKey> {
+        // Make sure the name is valid before we generate the key, otherwise we'd be
+        // left with a new key and no certificate for it.
+        let subject = Name::from_str(&format!("CN={}", common_name)).map_err(|_| {
+            Error::InternalYubiKeyError(format!("Invalid common name: {}", common_name))
+        })?;
         let key_info =
             yubikey::piv::generate(&mut self.yk, *slot, KT::ALGORITHM, pin_policy, touch_policy)?;
         // Generate a self-signed certificate for the new key.
@@ -352,7 +357,7 @@ impl super::Yubikey {
             *slot,
             SerialNumber::new(&[0; 20]).unwrap(),
             Validity::from_now(std::time::Duration::new(3600 * 24 * 3650, 0)).unwrap(),
-            Name::from_str(&format!("CN={}", common_name)).unwrap(),
+            subject,
             key_info,
             |_builder| Ok(()),
         )?;
