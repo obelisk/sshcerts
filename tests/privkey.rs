@@ -1,5 +1,6 @@
 use sshcerts::ssh::{
-    KeyTypeKind, PrivateKey, PrivateKeyKind, PublicKeyKind, SshSignature, VerifiedSshSignature,
+    KeyTypeKind, PrivateKey, PrivateKeyKind, PublicKeyKind, SSHCertificateSigner, SshSignature,
+    VerifiedSshSignature,
 };
 
 use std::io::BufWriter;
@@ -186,6 +187,20 @@ fn generate_ed25519_private_key() {
         Some(public_key),
     );
     assert!(verified.is_ok());
+}
+
+#[test]
+fn sign_with_short_ed25519_private_key() {
+    let mut privkey = PrivateKey::new(KeyTypeKind::Ed25519, "test").unwrap();
+
+    // sshcerts used to store only the 32-byte seed, which must keep signing
+    for (len, signs) in [(32, true), (31, false), (0, false)] {
+        match &mut privkey.kind {
+            PrivateKeyKind::Ed25519(key) => key.key.truncate(len),
+            _ => panic!("Wrong key type detected"),
+        }
+        assert_eq!(privkey.sign(b"Test").is_some(), signs);
+    }
 }
 
 #[test]
