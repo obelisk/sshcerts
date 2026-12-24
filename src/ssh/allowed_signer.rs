@@ -60,23 +60,15 @@ pub struct AllowedSigner {
     /// Indicates that this key is accepted as a CA.
     pub cert_authority: bool,
 
-    /// Signatures made with a security key must show that the user touched it.
-    ///
-    /// This library doesn't check this. When this is true, the caller must reject a
-    /// security key signature unless bit `0x01` (user presence) is set in its flags
-    /// byte, which follows the signature string in
-    /// [`SshSignature::signature`](super::SshSignature::signature). As in OpenSSH,
-    /// signatures from other keys have no flags and aren't affected.
+    /// Security key signatures must have the user presence flag (`0x01`), which shows
+    /// that the user touched the key. This library doesn't check it, so the caller has to.
+    /// The flags byte follows the signature string in
+    /// [`SshSignature::signature`](super::SshSignature::signature). Signatures from other
+    /// keys have no flags and aren't affected.
     pub touch_required: bool,
 
-    /// Signatures made with a security key must show that it verified the user,
-    /// for example with a PIN.
-    ///
-    /// This library doesn't check this. When this is true, the caller must reject a
-    /// security key signature unless bit `0x04` (user verification) is set in its flags
-    /// byte, which follows the signature string in
-    /// [`SshSignature::signature`](super::SshSignature::signature). As in OpenSSH,
-    /// signatures from other keys have no flags and aren't affected.
+    /// Like [`Self::touch_required`], but for the user verification flag (`0x04`), which
+    /// shows that the key verified the user, for example with a PIN.
     pub verify_required: bool,
 
     /// Specifies a list of namespaces that are accepted for this key.
