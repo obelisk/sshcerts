@@ -19,3 +19,10 @@ path = "fuzz_targets/allowed_signer.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "certificate"
+path = "fuzz_targets/certificate.rs"
+test = false
+doc = false
+bench = false

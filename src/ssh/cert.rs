@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs::File;
 use std::io::Read;
@@ -88,10 +88,15 @@ pub struct Certificate {
 
     /// Critical options of the certificate. Generally used to
     /// control features which restrict access.
+    ///
+    /// We don't reject option names we don't recognize, so if you are enforcing
+    /// these you will need to reject unknown ones yourself.
     pub critical_options: HashMap<String, String>,
 
     /// Certificate extensions. Extensions are usually used to
-    /// enable features that grant access.
+    /// enable features that grant access. Custom extensions whose value isn't
+    /// empty or a single string are left out of this map, but are still part of
+    /// [`Self::serialized`].
     pub extensions: HashMap<String, String>,
 
     /// The `reserved` field is currently unused and is ignored in this version of the protocol.
@@ -192,8 +197,8 @@ impl Certificate {
         let principals = reader.read_bytes().and_then(|v| read_principals(&v))?;
         let valid_after = reader.read_u64()?;
         let valid_before = reader.read_u64()?;
-        let critical_options = reader.read_bytes().and_then(|v| read_options(&v))?;
-        let extensions = reader.read_bytes().and_then(|v| read_options(&v))?;
+        let critical_options = read_options(&reader.read_bytes()?, OptionKind::Critical)?;
+        let extensions = read_options(&reader.read_bytes()?, OptionKind::Extension)?;
         let reserved = reader.read_bytes()?;
         let signature_key = reader
             .read_bytes()
@@ -201,12 +206,12 @@ impl Certificate {
 
         let signed_len = reader.get_offset();
         let signature = reader.read_bytes()?;
-
-        reader.set_offset(0)?;
-        let signed_bytes = reader.read_raw_bytes(signed_len)?;
+        if reader.get_offset() != data.len() {
+            return Err(Error::InvalidFormat);
+        }
 
         // Verify the certificate is properly signed
-        signature::verify_signature(&signature, &signed_bytes, &signature_key)?;
+        signature::verify_signature(&signature, &data[..signed_len], &signature_key)?;
 
         Ok(Certificate {
             key_type,
@@ -384,7 +389,10 @@ impl Certificate {
         self
     }
 
-    /// Get the certificate data without the signature field at the end.
+    /// Get the certificate data without the signature field at the end. This is
+    /// rebuilt from the certificate fields, so it won't include any extensions
+    /// that were left out of [`Self::extensions`]. Use [`Self::serialized`] if
+    /// you want to export the original certificate.
     pub fn tbs_certificate(&self) -> Vec<u8> {
         let mut writer = Writer::new();
         let kt_name = self.key_type.as_cert_name();
@@ -460,45 +468,62 @@ impl Certificate {
     }
 }
 
-// Reads `option` values from a byte sequence.
-// The `option` values are used to represent the `critical options` and
-// `extensions` in an OpenSSH certificate key, which are represented as tuples
-// containing the `name` and `data` values of type `string`.
-// Some `options` are `flags` only (e.g. the certificate extensions) and the
-// associated value with them is the empty string (""), while others are `string`
-// options and have an associated value, which is a `string`.
-// The `critical options` of a certificate are always `string` options, since they
-// have an associated `string` value, which is embedded in a separate buffer, so
-// in order to extract the associated value we need to read the buffer first and then
-// read the `string` value itself.
-fn read_options(buf: &[u8]) -> Result<HashMap<String, String>> {
-    let mut reader = Reader::new(&buf);
+enum OptionKind {
+    Critical,
+    Extension,
+}
+
+impl OptionKind {
+    // We can't skip a critical option we fail to read, since it restricts what
+    // the certificate can do. We also reject extensions we know about if their
+    // value can't be read.
+    fn is_custom_extension(&self, name: &str) -> bool {
+        matches!(self, Self::Extension)
+            && name != "no-touch-required"
+            && !STANDARD_EXTENSIONS.iter().any(|(key, _)| *key == name)
+    }
+}
+
+fn read_options(buf: &[u8], kind: OptionKind) -> Result<HashMap<String, String>> {
+    let mut reader = Reader::new(buf);
     let mut options = HashMap::new();
+    let mut ignored_names = HashSet::new();
 
-    // Use a `Reader` and loop until EOF is reached, so that we can
-    // read all options from the provided byte slice.
-    loop {
-        let name = match reader.read_string() {
-            Ok(v) => v,
-            Err(e) => match e {
-                Error::UnexpectedEof => break,
-                _ => return Err(e),
-            },
-        };
-
-        // If we have a `string` option extract the value from the buffer,
-        // otherwise we have a `flag` option which is the `empty` string.
+    while reader.get_offset() < buf.len() {
+        let name = reader.read_string()?;
         let value_buf = reader.read_bytes()?;
-        let value = if !value_buf.is_empty() {
-            Reader::new(&value_buf).read_string()?
-        } else {
-            "".to_string()
-        };
+        if options.contains_key(&name) || ignored_names.contains(&name) {
+            return Err(Error::InvalidFormat);
+        }
 
-        options.insert(name, value);
+        match read_option_value(&value_buf) {
+            Ok(value) => {
+                options.insert(name, value);
+            }
+            Err(_) if kind.is_custom_extension(&name) => {
+                // Others can define their own extensions in whatever format they
+                // like, so we don't reject the certificate. We still remember
+                // the name so that we catch duplicates.
+                ignored_names.insert(name);
+            }
+            Err(err) => return Err(err),
+        }
     }
 
     Ok(options)
+}
+
+fn read_option_value(buf: &[u8]) -> Result<String> {
+    if buf.is_empty() {
+        return Ok(String::new());
+    }
+
+    let mut nested = Reader::new(buf);
+    let value = nested.read_string()?;
+    if nested.get_offset() != buf.len() {
+        return Err(Error::InvalidFormat);
+    }
+    Ok(value)
 }
 
 // Reads the `principals` field of a certificate key.
@@ -588,5 +613,38 @@ impl fmt::Display for Certificate {
 
             write!(f, "{}", pretty)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reject_duplicate_options() {
+        let mut options = Writer::new();
+        for name in ["permit-pty", "permit-user-rc", "permit-pty"] {
+            options.write_string(name);
+            options.write_bytes(&[]);
+        }
+        assert!(matches!(
+            read_options(options.as_bytes(), OptionKind::Extension),
+            Err(Error::InvalidFormat)
+        ));
+    }
+
+    #[test]
+    fn reject_trailing_bytes_in_option_value() {
+        let mut value = Writer::new();
+        value.write_string("/bin/true");
+        value.write_raw_bytes(&[0]);
+
+        let mut options = Writer::new();
+        options.write_string("force-command");
+        options.write_bytes(value.as_bytes());
+        assert!(matches!(
+            read_options(options.as_bytes(), OptionKind::Critical),
+            Err(Error::InvalidFormat)
+        ));
     }
 }

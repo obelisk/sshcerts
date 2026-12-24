@@ -26,6 +26,9 @@ jobs:
       - name: Check allowed signers
         run: cargo +nightly fuzz run allowed_signer -- -runs=1000
 
+      - name: Check signed certificate round trips
+        run: cargo +nightly fuzz run certificate -- -runs=1000
+
       - name: Save failing inputs
         if: failure()
         uses: actions/upload-artifact@v7
