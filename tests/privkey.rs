@@ -193,7 +193,7 @@ fn generate_ed25519_private_key() {
 fn sign_with_short_ed25519_private_key() {
     let mut privkey = PrivateKey::new(KeyTypeKind::Ed25519, "test").unwrap();
 
-    // sshcerts used to store only the 32-byte seed, which must keep signing
+    // We used to only store the 32 byte seed so those keys still need to work
     for (len, signs) in [(32, true), (31, false), (0, false)] {
         match &mut privkey.kind {
             PrivateKeyKind::Ed25519(key) => key.key.truncate(len),
