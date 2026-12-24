@@ -1,16 +1,12 @@
-#[cfg(not(feature = "fido-support-mozilla"))]
+#[cfg(any(feature = "fido-support"))]
 mod ctap2_hid;
-#[cfg(not(feature = "fido-support-mozilla"))]
+#[cfg(any(feature = "fido-support"))]
 pub use ctap2_hid::*;
 
-#[cfg(feature = "fido-support-mozilla")]
+#[cfg(any(feature = "fido-support-mozilla"))]
 mod mozilla;
-#[cfg(feature = "fido-support-mozilla")]
+#[cfg(any(feature = "fido-support-mozilla"))]
 pub use mozilla::*;
-
-pub(crate) fn backend_error(error: impl std::fmt::Display) -> crate::error::Error {
-    crate::error::Error::FidoError(super::Error::Unknown(error.to_string()))
-}
 
 /// Defines a FIDO device with name and path. The path can be
 /// used in PrivateKey to route the request to a particular device.

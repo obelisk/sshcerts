@@ -157,7 +157,7 @@ impl Certificate {
         let mut cert = Certificate::from_bytes(&decoded)?;
         cert.comment = comment;
 
-        if cert.key_type.name != outer_kt.name {
+        if cert.key_type.kind != outer_kt.kind {
             return Err(Error::KeyTypeMismatch);
         }
         Ok(cert)
@@ -179,7 +179,7 @@ impl Certificate {
         }
 
         let nonce = reader.read_bytes()?;
-        let key = PublicKey::from_reader(key_type.plain, &mut reader)?;
+        let key = PublicKey::from_reader(&key_type.as_pubkey_name(), &mut reader)?;
         let serial = reader.read_u64()?;
 
         let cert_type = match reader.read_u32()? {

@@ -21,16 +21,21 @@ pub enum Error {
 
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::InvalidPin(Some(attempts)) => {
-                write!(f, "Invalid pin: {attempts} attempts remaining")
+        let msg = match self {
+            Self::InvalidPin(attempts) => {
+                if let Some(attempts) = attempts {
+                    format!("Invalid pin: {} attempts remaining", attempts)
+                } else {
+                    "Invalid pin".to_owned()
+                }
             }
-            Self::InvalidPin(None) => f.write_str("Invalid pin"),
-            Self::PinRequired => f.write_str("Pin required for operation"),
-            Self::KeyLocked => f.write_str("Key locked"),
-            Self::KeyBlocked => f.write_str("Key blocked"),
-            Self::CborFormat(msg) | Self::Unknown(msg) => f.write_str(msg),
-        }
+            Self::PinRequired => String::from("Pin required for operation"),
+            Self::KeyLocked => String::from("Key locked"),
+            Self::KeyBlocked => String::from("Key blocked"),
+            Self::CborFormat(s) => s.to_string(),
+            Self::Unknown(s) => s.to_string(),
+        };
+        write!(f, "s{}", msg)
     }
 }
 

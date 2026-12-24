@@ -266,49 +266,34 @@ impl VerifiedSshSignature {
     }
 }
 
-/// Verify an SSH certificate or detached SSHSIG signature.
+/// Verify an SSH key signature. This is used when validating both SSH Certificates
+/// as well as detached SSHSIG signatures. This function is pub(crate) because it should
+/// not be used directly, instead it should be integrated through different types provided
+/// by the library.
 pub(crate) fn verify_signature(
+    // The signature buffer in SSH format
     signature_buf: &[u8],
+    // The message that is signed. In an SSH Certificate this is the TBS data.
+    // In an SSHSIG signature this is a complex type created by `from_ssh_siganature` in
+    // the `VerifiedSshSignature` type.
     signed_bytes: &[u8],
+    // The public key to verify the signature against.
     public_key: &PublicKey,
-) -> Result<()> {
-    let mut reader = Reader::new(signature_buf);
-    let sig_type = KeyType::from_name(&reader.read_string()?)?;
+) -> Result<Vec<u8>> {
+    let mut reader = Reader::new(&signature_buf);
+    let sig_type = reader.read_string().and_then(|v| KeyType::from_name(&v))?;
 
-    // RSA signature algorithms share a public key format. For other keys the
-    // algorithm must match exactly, including the curve and security key prefix.
-    if sig_type.is_cert
-        || public_key.key_type.is_cert
-        || sig_type.plain != public_key.key_type.plain
-    {
+    // If these types don't match we can't continue verification as it's unclear
+    // what the correct type even is.
+    if public_key.key_type.kind != sig_type.kind {
         return Err(Error::KeyTypeMismatch);
-    }
-
-    let signature = reader.read_bytes()?;
-
-    // FIDO signs the flags and big-endian counter between two SHA-256 hashes,
-    // even when the outer ECDSA signature uses SHA-384.
-    let sk_data;
-    let signed_bytes = match (sig_type.is_sk, public_key.sk_application()) {
-        (false, None) => signed_bytes,
-        (true, Some(app)) => {
-            let flags_and_counter = reader.read_raw_bytes(5)?;
-            sk_data = [
-                digest::digest(&digest::SHA256, app.as_bytes()).as_ref(),
-                &flags_and_counter,
-                digest::digest(&digest::SHA256, signed_bytes).as_ref(),
-            ]
-            .concat();
-            &sk_data
-        }
-        _ => return Err(Error::KeyTypeMismatch),
-    };
-    if reader.get_offset() != signature_buf.len() {
-        return Err(Error::InvalidFormat);
     }
 
     match &public_key.kind {
         PublicKeyKind::Ecdsa(key) => {
+            let sig_reader = reader.read_bytes()?;
+            let mut sig_reader = Reader::new(&sig_reader);
+
             let (alg, len) = match sig_type.name {
                 "ecdsa-sha2-nistp256" | "sk-ecdsa-sha2-nistp256@openssh.com" => {
                     (&ECDSA_P256_SHA256_FIXED, 32)
@@ -319,21 +304,52 @@ pub(crate) fn verify_signature(
                 _ => return Err(Error::KeyTypeMismatch),
             };
 
-            // SSH encodes r and s as mpints. ring expects two fixed-width,
-            // big-endian integers, so left-pad each with zeros.
-            let mut sig_reader = Reader::new(&signature);
-            let mut sig = vec![0; 2 * len];
-            for scalar in sig.chunks_exact_mut(len) {
-                let bytes = sig_reader.read_positive_mpint()?;
-                if bytes.len() > len {
-                    return Err(Error::InvalidFormat);
-                }
-                scalar[len - bytes.len()..].copy_from_slice(&bytes);
-            }
-            if sig_reader.get_offset() != signature.len() {
+            // Read the R value
+            let r_bytes = sig_reader.read_positive_mpint()?;
+            // Read the S value
+            let s_bytes = sig_reader.read_positive_mpint()?;
+
+            // (r/s)_bytes are user controlled so ensure maliciously crafted signatures
+            // can't cause integer underflow.
+            if r_bytes.len() > len || s_bytes.len() > len {
                 return Err(Error::InvalidFormat);
             }
-            UnparsedPublicKey::new(alg, &key.key).verify(signed_bytes, &sig)?;
+
+            // Determine and create the padding required
+            let mut r = vec![0; len - r_bytes.len()];
+            let mut s = vec![0; len - s_bytes.len()];
+
+            // Pad *_bytes
+            r.extend(r_bytes);
+            s.extend(s_bytes);
+
+            // Build a properly padded signature
+            let mut sig = r;
+            sig.extend(s);
+
+            // If this this is a FIDO key, we follow a slightly different process that includes metadata
+            // from the key to create the signed data.
+            if let Some(sk_application) = &key.sk_application {
+                let flags = reader.read_raw_bytes(1)?[0];
+                let signature_counter = reader.read_u32()?;
+
+                let mut app_hash = digest::digest(&digest::SHA256, sk_application.as_bytes())
+                    .as_ref()
+                    .to_vec();
+                let mut data_hash = digest::digest(&digest::SHA256, signed_bytes)
+                    .as_ref()
+                    .to_vec();
+
+                app_hash.push(flags);
+                app_hash.extend_from_slice(&signature_counter.to_be_bytes());
+                app_hash.append(&mut data_hash);
+
+                UnparsedPublicKey::new(alg, &key.key).verify(&app_hash, &sig)?;
+            } else {
+                UnparsedPublicKey::new(alg, &key.key).verify(signed_bytes, &sig)?;
+            }
+
+            Ok(signature_buf.to_vec())
         }
         PublicKeyKind::Rsa(key) => {
             let alg = match sig_type.name {
@@ -342,19 +358,46 @@ pub(crate) fn verify_signature(
                 "ssh-rsa" => &RSA_PKCS1_2048_8192_SHA1_FOR_LEGACY_USE_ONLY,
                 _ => return Err(Error::KeyTypeMismatch),
             };
+            let signature = reader.read_bytes()?;
             let public_key = RsaPublicKeyComponents {
                 n: &key.n,
                 e: &key.e,
             };
             public_key.verify(alg, signed_bytes, &signature)?;
+            Ok(signature_buf.to_vec())
         }
         PublicKeyKind::Ed25519(key) => {
             match sig_type.name {
-                "ssh-ed25519" | "sk-ssh-ed25519@openssh.com" => (),
+                "ssh-ed25519" => (),
+                "sk-ssh-ed25519@openssh.com" => (),
                 _ => return Err(Error::KeyTypeMismatch),
+            };
+
+            let alg = &ED25519;
+            let signature = reader.read_bytes()?;
+            let peer_public_key = UnparsedPublicKey::new(alg, &key.key);
+
+            if let Some(sk_application) = &key.sk_application {
+                let flags = reader.read_raw_bytes(1)?[0];
+                let signature_counter = reader.read_u32()?;
+
+                let mut app_hash = digest::digest(&digest::SHA256, sk_application.as_bytes())
+                    .as_ref()
+                    .to_vec();
+                let mut data_hash = digest::digest(&digest::SHA256, signed_bytes)
+                    .as_ref()
+                    .to_vec();
+
+                app_hash.push(flags);
+                app_hash.extend_from_slice(&signature_counter.to_be_bytes());
+                app_hash.append(&mut data_hash);
+
+                peer_public_key.verify(&app_hash, &signature)?;
+            } else {
+                peer_public_key.verify(signed_bytes, &signature)?;
             }
-            UnparsedPublicKey::new(&ED25519, &key.key).verify(signed_bytes, &signature)?;
+
+            Ok(signature_buf.to_vec())
         }
     }
-    Ok(())
 }

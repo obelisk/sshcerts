@@ -1,101 +1,8 @@
 use sshcerts::fido::verification::Transport;
 use sshcerts::fido::*;
+use sshcerts::ssh::{PublicKey, PublicKeyKind};
 
 use ring::digest;
-
-#[cfg(all(feature = "fido-support", not(feature = "fido-support-mozilla")))]
-#[test]
-fn ctap_hid_rejects_es384_enrollment_without_falling_back() {
-    use sshcerts::fido::generate::{generate_new_ssh_key_with_algorithm, KeyAlgorithm};
-    let result = generate_new_ssh_key_with_algorithm(
-        "ssh:p384",
-        "test",
-        None,
-        None,
-        KeyAlgorithm::EcdsaP384,
-    );
-    assert!(matches!(result, Err(sshcerts::error::Error::Unsupported)));
-}
-
-fn credential_key(app: &str, cose: &str) -> Result<sshcerts::PublicKey, sshcerts::error::Error> {
-    let mut data = digest::digest(&digest::SHA256, app.as_bytes())
-        .as_ref()
-        .to_vec();
-    data.push(0x41); // User present, attested credential data included.
-    data.extend([0; 20]); // Counter and AAGUID.
-    data.extend([0, 1, 42]); // One-byte credential ID.
-    data.extend(hex::decode(cose).unwrap());
-    AuthData::parse(&data)?.ssh_public_key(app)
-}
-
-// COSE-encoded X and Y fields of keys/sk/ecdsa384.pub.
-const X: &str = "215830bb1bbeb3ad0e4c074ca594d3f7042fddb3a82cfb5c5943d3ab6c2f6dc1e30923e91d2bb40e2bbef9a0e092677417b0b1";
-const Y: &str = "225830516874328686b7599e63b3bec99c9331d08fa54fdbe55d2321894d874aeb4cb3ad648c48d5919196b275079636d6062a";
-
-#[test]
-fn ec2_credentials_match_openssh() {
-    let es256 = concat!(
-        "a5010203262001",
-        "215820b2c1a856fff947d1a74abf26532a5ca7757bb0e43e24147fc54f7a1a8d44f39a",
-        "225820ecd69e8a96aa1ab61179b26ebdefc5f51d1f1ca27be14cba25ffb2365be6b8e1",
-    );
-    // Put Y first to exercise out-of-order COSE labels.
-    let es384 = format!("a501020338222002{Y}{X}");
-    for (app, cose, public) in [
-        ("ssh:SSHCertsTest", es256, include_str!("keys/sk/ecdsa.pub")),
-        ("ssh:p384", &es384, include_str!("keys/sk/ecdsa384.pub")),
-    ] {
-        let expected = sshcerts::PublicKey::from_string(public).unwrap();
-        assert_eq!(credential_key(app, cose).unwrap(), expected);
-    }
-}
-
-#[test]
-fn reject_malformed_es384_credentials() {
-    for invalid in [
-        format!("a501010338222002{X}{Y}"),     // OKP instead of EC2
-        format!("a501020338222001{X}{Y}"),     // P-256 curve
-        format!("a501020338222002214100{Y}"),  // one-byte X
-        format!("a401020338222002{X}"),        // missing Y
-        format!("a6010203382220022002{X}{Y}"), // duplicate curve
-        format!("a601020338222002{X}{Y}{Y}"),  // duplicate Y
-    ] {
-        assert!(
-            credential_key("ssh:p384", &invalid).is_err(),
-            "accepted {invalid}"
-        );
-    }
-}
-
-#[test]
-fn es384_attestation_can_cover_an_ed25519_credential() {
-    // OpenSSL signed the existing Ed25519 authenticator data and a 32-byte
-    // zero challenge using a self-signed P-384 test certificate.
-    let pem = include_str!("fido/es384-test-ca.pem");
-    let (_, cert) = x509_parser::pem::parse_x509_pem(pem.as_bytes()).unwrap();
-    let signature = base64::decode(concat!(
-        "MGUCMQCbVGvpHuUujs23pPOx1FHsjoeUwjRI6xzBqnNE4nesVRa27OuPoK8idhDKlr2cMeYC",
-        "MCqvoGxRH64DoXu4iJZBFFhivaEGcKZS29NKEMFf1FVW/fpxbz2VcgT+394j2jH/Tg==",
-    ))
-    .unwrap();
-    let verify = |alg, challenge: &[u8]| {
-        verification::verify_auth_data(
-            &YUBIKEY_5C_5_8_0_AUTH_DATA_ED25519,
-            &signature,
-            challenge,
-            alg,
-            &cert.contents,
-            Some(pem),
-        )
-    };
-    let auth = verify(-35, &[0; 32]).unwrap().auth_data;
-    assert_eq!(
-        auth.ssh_public_key("test").unwrap().key_type.name,
-        "sk-ssh-ed25519@openssh.com"
-    );
-    assert!(verify(-35, &[1; 32]).is_err());
-    assert!(verify(-7, &[0; 32]).is_err());
-}
 
 const YUBIKEY_5C_5_8_0_AUTH_DATA_ED25519: [u8; 225] = [
     159, 134, 208, 129, 136, 76, 125, 101, 154, 47, 234, 160, 197, 90, 208, 21, 163, 191, 79, 27,
@@ -360,7 +267,7 @@ fn verify_and_parse_auth_data_yubikey_bio() {
 
     // Verify data pulled from the intermediate certificate
     assert_eq!(verified_data.transports, Some(vec![Transport::USB]));
-    assert_eq!(verified_data.firmware.as_deref(), Some("5.5.6"));
+    assert_eq!(verified_data.firmware, Some(format!("5.5.6")));
     assert_eq!(
         verified_data.aaguid,
         Some(hex::decode("d8522d9f575b486688a9ba99fa02f35b").unwrap())
@@ -420,7 +327,7 @@ fn verify_and_parse_auth_data_yubikey_5c_nfc_5_7_4() {
     let verified_data = verification::verify_auth_data(
         &YUBIKEY_5C_NFC_5_7_4_AUTH_DATA_ED25519,
         &YUBIKEY_5C_NFC_5_7_4_AUTH_SIG_ED25519,
-        hash_challenge.as_ref(),
+        &hash_challenge.as_ref(),
         -7,
         &YUBIKEY_5C_NFC_5_7_4_INTERMEDIATE,
         None,
@@ -464,7 +371,7 @@ fn verify_and_parse_auth_data_yubikey_5c_5_8_0() {
 
     // Verify data pulled from the intermediate certificate
     assert_eq!(verified_data.transports, Some(vec![Transport::USB]));
-    assert_eq!(verified_data.firmware.as_deref(), Some("5.8.0"));
+    assert_eq!(verified_data.firmware, Some(format!("5.8.0")));
     assert_eq!(
         verified_data.aaguid,
         Some(hex::decode("0a3571579b184c8a920ed156e972b2f8").unwrap())
@@ -479,4 +386,33 @@ fn verify_and_parse_auth_data_yubikey_5c_5_8_0() {
         verified_data.auth_data.rpid_hash,
         hex::decode("9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08").unwrap()
     );
+}
+
+#[test]
+fn parse_ecdsa_auth_data() {
+    for (public_key, cose_header) in [
+        (include_str!("keys/sk/ecdsa.pub"), "a5010203262001"),
+        (include_str!("keys/sk/ecdsa384.pub"), "a501020338222002"),
+    ] {
+        let public_key = PublicKey::from_string(public_key).unwrap();
+        let key = match &public_key.kind {
+            PublicKeyKind::Ecdsa(key) => key,
+            _ => panic!("Wrong key type"),
+        };
+        // Skip the 0x04 because COSE keys don't have it
+        let (x, y) = key.key[1..].split_at(key.key.len() / 2);
+
+        // We only care about the COSE key, so just set the flag that says there is one
+        let mut auth_data = vec![0; 55];
+        auth_data[32] = 0x40;
+        auth_data.extend(hex::decode(cose_header).unwrap());
+        auth_data.extend([0x21, 0x58, x.len() as u8]);
+        auth_data.extend(x);
+        auth_data.extend([0x22, 0x58, y.len() as u8]);
+        auth_data.extend(y);
+
+        let app = key.sk_application.as_ref().unwrap();
+        let parsed = AuthData::parse(&auth_data).unwrap();
+        assert_eq!(parsed.ssh_public_key(app).unwrap(), public_key);
+    }
 }

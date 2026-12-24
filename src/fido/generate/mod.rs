@@ -1,121 +1,91 @@
-use super::verification::{verify_auth_data, ValidAttestation};
-use ring::digest;
-
 use crate::{
     error::Error,
-    ssh::{EcdsaSkPrivateKey, Ed25519SkPrivateKey, PrivateKeyKind, SSH_SK_USER_PRESENCE_REQD},
-    PrivateKey, TouchRequirement,
+    ssh::{EcdsaSkPrivateKey, Ed25519SkPrivateKey, PrivateKeyKind, PublicKeyKind},
+    PrivateKey, PublicKey, TouchRequirement,
 };
 
-#[cfg(not(feature = "fido-support-mozilla"))]
+#[cfg(any(feature = "fido-support"))]
 mod ctap2_hid;
-#[cfg(not(feature = "fido-support-mozilla"))]
-use ctap2_hid::make_credential;
+#[cfg(any(feature = "fido-support"))]
+use ctap2_hid::generate_key;
 
-#[cfg(feature = "fido-support-mozilla")]
+#[cfg(any(feature = "fido-support-mozilla"))]
 mod mozilla;
-#[cfg(feature = "fido-support-mozilla")]
-use mozilla::make_credential;
+#[cfg(any(feature = "fido-support-mozilla"))]
+use mozilla::generate_key;
 
-/// SSH credential algorithms and their COSE identifiers.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum KeyAlgorithm {
-    /// Ed25519 (EdDSA).
-    Ed25519 = -8,
-    /// ECDSA with NIST P-256 and SHA-256 (ES256).
-    EcdsaP256 = -7,
-    /// ECDSA with NIST P-384 and SHA-384 (ES384).
-    EcdsaP384 = -35,
-}
+use super::verification::{verify_auth_data, ValidAttestation};
 
-/// Generate an Ed25519 SSH key on a FIDO device.
+// COSE algorithm values
+const ES256: i32 = -7;
+const EDDSA: i32 = -8;
+const ES384: i32 = -35;
+
+/// Generate a new Ed25519 SSH key on a FIDO/U2F device
+#[deprecated(note = "use `generate_new_ed25519_ssh_key` instead")]
 pub fn generate_new_ssh_key(
     application: &str,
     comment: &str,
     pin: Option<String>,
     device_path: Option<String>,
 ) -> Result<FIDOSSHKey, Error> {
-    generate_new_ssh_key_with_algorithm(
-        application,
-        comment,
-        pin,
-        device_path,
-        KeyAlgorithm::Ed25519,
-    )
+    generate_new_ed25519_ssh_key(application, comment, pin, device_path)
 }
 
-/// Generate a FIDO SSH key using only the requested credential algorithm.
-///
-/// P-384 requires `fido-support-mozilla` and an ES384-capable authenticator.
-/// Mozilla takes precedence when both backends are enabled. Only CTAP-HID
-/// uses `device_path` to select a device.
-///
-/// ```no_run
-/// use sshcerts::fido::generate::{generate_new_ssh_key_with_algorithm, KeyAlgorithm};
-///
-/// let key = generate_new_ssh_key_with_algorithm(
-///     "ssh:", "work", None, None, KeyAlgorithm::EcdsaP384,
-/// )?;
-/// println!("{}", key.private_key.pubkey);
-/// # Ok::<(), sshcerts::error::Error>(())
-/// ```
-pub fn generate_new_ssh_key_with_algorithm(
+/// Generate a new Ed25519 SSH key on a FIDO/U2F device
+pub fn generate_new_ed25519_ssh_key(
     application: &str,
     comment: &str,
     pin: Option<String>,
     device_path: Option<String>,
-    algorithm: KeyAlgorithm,
 ) -> Result<FIDOSSHKey, Error> {
-    let attestation = make_credential(
-        application,
-        pin.as_deref(),
-        device_path.as_deref(),
-        algorithm,
-    )?;
-    let auth = attestation.verify()?.auth_data;
-    let rpid_hash = digest::digest(&digest::SHA256, application.as_bytes());
-    if auth.cose_key.algorithm != algorithm as i128 || auth.rpid_hash != rpid_hash.as_ref() {
-        return Err(Error::KeyTypeMismatch);
-    }
+    generate_key(application, comment, pin, device_path, EDDSA)
+}
 
-    let pubkey = auth.ssh_public_key(application)?;
-    // Preserve each backend's Ed25519 metadata. Mozilla selects the device
-    // itself, and CTAP-HID only reported the UP, UV, AT and ED flags.
-    let (ed25519_flags, device_path) = if cfg!(feature = "fido-support-mozilla") {
-        (auth.flags, None)
-    } else {
-        (auth.flags & 0xc5, device_path)
-    };
-    let kind = match algorithm {
-        KeyAlgorithm::Ed25519 => PrivateKeyKind::Ed25519Sk(Ed25519SkPrivateKey {
-            flags: ed25519_flags,
-            handle: auth.credential_id,
+/// Generate a new P-256 SSH key on a FIDO/U2F device
+pub fn generate_new_p256_ssh_key(
+    application: &str,
+    comment: &str,
+    pin: Option<String>,
+    device_path: Option<String>,
+) -> Result<FIDOSSHKey, Error> {
+    generate_key(application, comment, pin, device_path, ES256)
+}
+
+/// Generate a new P-384 SSH key on a FIDO/U2F device. This needs the
+/// `fido-support-mozilla` feature and not all devices support it.
+pub fn generate_new_p384_ssh_key(
+    application: &str,
+    comment: &str,
+    pin: Option<String>,
+    device_path: Option<String>,
+) -> Result<FIDOSSHKey, Error> {
+    generate_key(application, comment, pin, device_path, ES384)
+}
+
+fn private_key_kind(
+    pubkey: &PublicKey,
+    flags: u8,
+    handle: Vec<u8>,
+    pin: Option<String>,
+    device_path: Option<String>,
+) -> PrivateKeyKind {
+    match pubkey.kind {
+        PublicKeyKind::Ecdsa(_) => PrivateKeyKind::EcdsaSk(EcdsaSkPrivateKey {
+            flags,
+            handle,
             reserved: vec![],
             pin,
             device_path,
         }),
-        KeyAlgorithm::EcdsaP256 | KeyAlgorithm::EcdsaP384 => {
-            PrivateKeyKind::EcdsaSk(EcdsaSkPrivateKey {
-                // OpenSSH requires a touch by default, regardless of enrollment flags.
-                flags: SSH_SK_USER_PRESENCE_REQD,
-                handle: auth.credential_id,
-                reserved: vec![],
-                pin,
-                device_path,
-            })
-        }
-    };
-    let private_key = PrivateKey {
-        key_type: pubkey.key_type.clone(),
-        kind,
-        pubkey,
-        magic: 0,
-        comment: comment.to_owned(),
-    };
-    Ok(FIDOSSHKey {
-        private_key,
-        attestation,
-    })
+        _ => PrivateKeyKind::Ed25519Sk(Ed25519SkPrivateKey {
+            flags,
+            handle,
+            reserved: vec![],
+            pin,
+            device_path,
+        }),
+    }
 }
 
 /// The attestation data, signature, and chain for a generated SSH key

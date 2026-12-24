@@ -50,42 +50,6 @@ pub struct EcdsaPublicKey {
     pub sk_application: Option<String>,
 }
 
-impl EcdsaPublicKey {
-    pub(super) fn from_reader(kt: &KeyType, reader: &mut Reader<'_>) -> Result<Self> {
-        let identifier = reader.read_string()?;
-        let key = reader.read_bytes()?;
-        if kt.is_sk {
-            let public = Self::security_key(kt, key, reader.read_string()?)?;
-            if public.curve.identifier != identifier {
-                return Err(Error::KeyTypeMismatch);
-            }
-            return Ok(public);
-        }
-        Ok(Self {
-            curve: Curve::from_identifier(&identifier)?,
-            key,
-            sk_application: None,
-        })
-    }
-
-    pub(crate) fn security_key(kt: &KeyType, key: Vec<u8>, application: String) -> Result<Self> {
-        let (identifier, point_len) = match kt.plain {
-            "sk-ecdsa-sha2-nistp256@openssh.com" => ("nistp256", 65),
-            "sk-ecdsa-sha2-nistp384@openssh.com" => ("nistp384", 97),
-            _ => return Err(Error::KeyTypeMismatch),
-        };
-        // OpenSSH stores an uncompressed SEC1 point (0x04 followed by X and Y).
-        if key.len() != point_len || key.first() != Some(&4) {
-            return Err(Error::InvalidFormat);
-        }
-        Ok(Self {
-            curve: Curve::from_identifier(identifier)?,
-            key,
-            sk_application: Some(application),
-        })
-    }
-}
-
 /// ED25519 public key.
 /// The format of ED25519 public keys is described in https://tools.ietf.org/html/draft-bjh21-ssh-ed25519-02
 #[derive(Debug, PartialEq, Eq, Clone)]
@@ -324,7 +288,20 @@ impl PublicKey {
                 PublicKeyKind::Rsa(k)
             }
             KeyTypeKind::Ecdsa | KeyTypeKind::EcdsaCert => {
-                PublicKeyKind::Ecdsa(EcdsaPublicKey::from_reader(&kt, reader)?)
+                let identifier = reader.read_string()?;
+                let curve = Curve::from_identifier(&identifier)?;
+                let key = reader.read_bytes()?;
+                let sk_application = match kt.is_sk {
+                    true => Some(reader.read_string()?),
+                    false => None,
+                };
+                let k = EcdsaPublicKey {
+                    curve,
+                    key,
+                    sk_application,
+                };
+
+                PublicKeyKind::Ecdsa(k)
             }
             KeyTypeKind::Ed25519 | KeyTypeKind::Ed25519Cert => {
                 let key = reader.read_bytes()?;
@@ -348,14 +325,6 @@ impl PublicKey {
         };
 
         Ok(key)
-    }
-
-    pub(crate) fn sk_application(&self) -> Option<&str> {
-        match &self.kind {
-            PublicKeyKind::Ecdsa(key) => key.sk_application.as_deref(),
-            PublicKeyKind::Ed25519(key) => key.sk_application.as_deref(),
-            PublicKeyKind::Rsa(_) => None,
-        }
     }
 
     /// Returns the number of bits of the public key.
