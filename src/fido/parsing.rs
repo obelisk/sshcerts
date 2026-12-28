@@ -176,14 +176,13 @@ impl AuthData {
                         })?
                     }
                     -2 | -3 => {
-                        parsed_key.key = decoder
-                            .bytes()
-                            .map_err(|_| {
-                                Error::FidoError(super::Error::CborFormat(
-                                    "Could not bytes for key -2|-3 (key)".to_owned(),
-                                ))
-                            })?
-                            .to_vec()
+                        let value = decoder.bytes().map_err(|_| {
+                            Error::FidoError(super::Error::CborFormat(format!(
+                                "Could not read bytes for COSE parameter {key}"
+                            )))
+                        })?;
+                        // ECDSA keys have both X (-2) and Y (-3) so we need to keep both
+                        parsed_key.key.extend(value);
                     }
                     x => decoder.undefined().map_err(|e| {
                         Error::FidoError(super::Error::CborFormat(format!(
@@ -213,39 +212,40 @@ impl AuthData {
     /// Get an SSH formatted public key for the given auth data. The plaintext application
     /// is needed to ensure the fingerprint is properly computed.
     pub fn ssh_public_key(&self, app: &str) -> Result<PublicKey, Error> {
-        let (kind, key_type) = match self.cose_key.algorithm {
-            // ECDSA
-            -7 => {
-                let k = EcdsaPublicKey {
-                    curve: Curve::from_identifier("nistp256").unwrap(),
+        const ES256: i128 = super::ES256 as i128;
+        const ES384: i128 = super::ES384 as i128;
+        const EDDSA: i128 = super::EDDSA as i128;
+
+        // SSH prefixes uncompressed ECDSA points with 0x04.
+        let (kind, name) = match self.cose_key.algorithm {
+            ES256 => (
+                PublicKeyKind::Ecdsa(EcdsaPublicKey {
+                    curve: Curve::from_identifier("nistp256")?,
+                    key: [&[0x04], self.cose_key.key.as_slice()].concat(),
+                    sk_application: Some(app.to_owned()),
+                }),
+                "sk-ecdsa-sha2-nistp256@openssh.com",
+            ),
+            ES384 => (
+                PublicKeyKind::Ecdsa(EcdsaPublicKey {
+                    curve: Curve::from_identifier("nistp384")?,
+                    key: [&[0x04], self.cose_key.key.as_slice()].concat(),
+                    sk_application: Some(app.to_owned()),
+                }),
+                "sk-ecdsa-sha2-nistp384@openssh.com",
+            ),
+            EDDSA => (
+                PublicKeyKind::Ed25519(Ed25519PublicKey {
                     key: self.cose_key.key.clone(),
                     sk_application: Some(app.to_owned()),
-                };
-                (
-                    PublicKeyKind::Ecdsa(k),
-                    KeyType::from_name("sk-ecdsa-sha2-nistp256@openssh.com").unwrap(),
-                )
-            }
-
-            // Ed25519
-            -8 => {
-                let k = Ed25519PublicKey {
-                    key: self.cose_key.key.clone(),
-                    sk_application: Some(app.to_owned()),
-                };
-
-                (
-                    PublicKeyKind::Ed25519(k),
-                    KeyType::from_name("sk-ssh-ed25519@openssh.com").unwrap(),
-                )
-            }
-
-            // Unknown
-            _n => return Err(Error::ParsingError),
+                }),
+                "sk-ssh-ed25519@openssh.com",
+            ),
+            _ => return Err(Error::ParsingError),
         };
 
         Ok(PublicKey {
-            key_type,
+            key_type: KeyType::from_name(name)?,
             kind,
             comment: None,
         })

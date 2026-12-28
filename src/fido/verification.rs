@@ -7,7 +7,7 @@ use crate::error::Error;
 use std::convert::TryFrom;
 use std::sync::OnceLock;
 
-use super::AuthData;
+use super::{AuthData, EDDSA, ES256};
 
 use ring::signature::{UnparsedPublicKey, ECDSA_P256_SHA256_ASN1};
 
@@ -406,7 +406,7 @@ pub fn verify_auth_data(
 ) -> Result<ValidAttestation, Error> {
     match alg {
         // Verify using ECDSA256
-        -7 => {
+        ES256 => {
             let (_, parsed_intermediate) =
                 X509Certificate::from_der(intermediate).map_err(|_| Error::ParsingError)?;
 
@@ -440,7 +440,7 @@ pub fn verify_auth_data(
             extract_certificate_extension_data(auth_data, &parsed_intermediate)
         }
         // Verify using Ed25519
-        -8 => return Err(Error::Unsupported),
+        EDDSA => return Err(Error::Unsupported),
         _ => return Err(Error::InvalidFormat),
     }
 }

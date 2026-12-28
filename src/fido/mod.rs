@@ -1,3 +1,8 @@
+// COSE algorithm identifiers
+const ES256: i32 = -7;
+const EDDSA: i32 = -8;
+const ES384: i32 = -35;
+
 #[cfg(any(feature = "fido-support", feature = "fido-support-mozilla"))]
 /// For generating new SSH keys on FIDO devices
 pub mod generate;
@@ -35,7 +40,7 @@ impl std::fmt::Display for Error {
             Self::CborFormat(s) => s.to_string(),
             Self::Unknown(s) => s.to_string(),
         };
-        write!(f, "s{}", msg)
+        write!(f, "{}", msg)
     }
 }
 
