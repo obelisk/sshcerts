@@ -216,18 +216,24 @@ impl AuthData {
         const ES384: i128 = super::ES384 as i128;
         const EDDSA: i128 = super::EDDSA as i128;
 
-        let ecdsa = |curve| -> Result<_, Error> {
-            Ok(PublicKeyKind::Ecdsa(EcdsaPublicKey {
-                curve: Curve::from_identifier(curve)?,
-                // SSH uses an uncompressed point with a 0x04 prefix.
-                key: [&[0x04], self.cose_key.key.as_slice()].concat(),
-                sk_application: Some(app.to_owned()),
-            }))
-        };
-
+        // SSH prefixes uncompressed ECDSA points with 0x04.
         let (kind, name) = match self.cose_key.algorithm {
-            ES256 => (ecdsa("nistp256")?, "sk-ecdsa-sha2-nistp256@openssh.com"),
-            ES384 => (ecdsa("nistp384")?, "sk-ecdsa-sha2-nistp384@openssh.com"),
+            ES256 => (
+                PublicKeyKind::Ecdsa(EcdsaPublicKey {
+                    curve: Curve::from_identifier("nistp256")?,
+                    key: [&[0x04], self.cose_key.key.as_slice()].concat(),
+                    sk_application: Some(app.to_owned()),
+                }),
+                "sk-ecdsa-sha2-nistp256@openssh.com",
+            ),
+            ES384 => (
+                PublicKeyKind::Ecdsa(EcdsaPublicKey {
+                    curve: Curve::from_identifier("nistp384")?,
+                    key: [&[0x04], self.cose_key.key.as_slice()].concat(),
+                    sk_application: Some(app.to_owned()),
+                }),
+                "sk-ecdsa-sha2-nistp384@openssh.com",
+            ),
             EDDSA => (
                 PublicKeyKind::Ed25519(Ed25519PublicKey {
                     key: self.cose_key.key.clone(),
