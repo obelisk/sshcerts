@@ -177,9 +177,9 @@ impl AuthData {
                     }
                     -2 | -3 => {
                         let value = decoder.bytes().map_err(|_| {
-                            Error::FidoError(super::Error::CborFormat(
-                                "Could not bytes for key -2|-3 (key)".to_owned(),
-                            ))
+                            Error::FidoError(super::Error::CborFormat(format!(
+                                "Could not read bytes for COSE parameter {key}"
+                            )))
                         })?;
                         // ECDSA keys have both X (-2) and Y (-3) so we need to keep both
                         parsed_key.key.extend(value);

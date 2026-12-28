@@ -40,7 +40,7 @@ impl std::fmt::Display for Error {
             Self::CborFormat(s) => s.to_string(),
             Self::Unknown(s) => s.to_string(),
         };
-        write!(f, "s{}", msg)
+        write!(f, "{}", msg)
     }
 }
 
