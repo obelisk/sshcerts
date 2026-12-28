@@ -1,5 +1,6 @@
 use sshcerts::fido::verification::Transport;
 use sshcerts::fido::*;
+use sshcerts::ssh::{PublicKey, PublicKeyKind};
 
 use ring::digest;
 
@@ -385,4 +386,33 @@ fn verify_and_parse_auth_data_yubikey_5c_5_8_0() {
         verified_data.auth_data.rpid_hash,
         hex::decode("9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08").unwrap()
     );
+}
+
+#[test]
+fn parse_ecdsa_auth_data() {
+    for (public_key, cose_header) in [
+        (include_str!("keys/sk/ecdsa.pub"), "a5010203262001"),
+        (include_str!("keys/sk/ecdsa384.pub"), "a501020338222002"),
+    ] {
+        let public_key = PublicKey::from_string(public_key).unwrap();
+        let key = match &public_key.kind {
+            PublicKeyKind::Ecdsa(key) => key,
+            _ => panic!("Wrong key type"),
+        };
+        // Skip the 0x04 because COSE keys don't have it
+        let (x, y) = key.key[1..].split_at(key.key.len() / 2);
+
+        // We only care about the COSE key, so just set the flag that says there is one
+        let mut auth_data = vec![0; 55];
+        auth_data[32] = 0x40;
+        auth_data.extend(hex::decode(cose_header).unwrap());
+        auth_data.extend([0x21, 0x58, x.len() as u8]);
+        auth_data.extend(x);
+        auth_data.extend([0x22, 0x58, y.len() as u8]);
+        auth_data.extend(y);
+
+        let app = key.sk_application.as_ref().unwrap();
+        let parsed = AuthData::parse(&auth_data).unwrap();
+        assert_eq!(parsed.ssh_public_key(app).unwrap(), public_key);
+    }
 }
