@@ -7,8 +7,8 @@ use ring::digest;
 use crate::{
     error::Error,
     fido::{
-        generate::{private_key_kind, FIDOSSHKey, U2FAttestation, EDDSA, ES256},
-        AuthData,
+        generate::{private_key_kind, FIDOSSHKey, U2FAttestation},
+        AuthData, EDDSA, ES256,
     },
     PrivateKey,
 };

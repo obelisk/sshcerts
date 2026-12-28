@@ -14,12 +14,10 @@ mod mozilla;
 #[cfg(any(feature = "fido-support-mozilla"))]
 use mozilla::generate_key;
 
-use super::verification::{verify_auth_data, ValidAttestation};
-
-// COSE algorithm values
-const ES256: i32 = -7;
-const EDDSA: i32 = -8;
-const ES384: i32 = -35;
+use super::{
+    verification::{verify_auth_data, ValidAttestation},
+    EDDSA, ES256, ES384,
+};
 
 /// Generate a new SSH key on a FIDO/U2F device
 pub fn generate_new_ssh_key(

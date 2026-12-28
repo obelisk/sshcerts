@@ -212,44 +212,34 @@ impl AuthData {
     /// Get an SSH formatted public key for the given auth data. The plaintext application
     /// is needed to ensure the fingerprint is properly computed.
     pub fn ssh_public_key(&self, app: &str) -> Result<PublicKey, Error> {
-        let (kind, key_type) = match self.cose_key.algorithm {
-            // ECDSA
-            -7 | -35 => {
-                let curve = match self.cose_key.algorithm {
-                    -7 => "nistp256",
-                    _ => "nistp384",
-                };
-                let k = EcdsaPublicKey {
-                    curve: Curve::from_identifier(curve).unwrap(),
-                    // SSH wants a 0x04 in front of X and Y because the point is uncompressed
-                    key: [&[0x04], self.cose_key.key.as_slice()].concat(),
-                    sk_application: Some(app.to_owned()),
-                };
-                (
-                    PublicKeyKind::Ecdsa(k),
-                    KeyType::from_name(&format!("sk-ecdsa-sha2-{curve}@openssh.com")).unwrap(),
-                )
-            }
+        const ES256: i128 = super::ES256 as i128;
+        const ES384: i128 = super::ES384 as i128;
+        const EDDSA: i128 = super::EDDSA as i128;
 
-            // Ed25519
-            -8 => {
-                let k = Ed25519PublicKey {
+        let ecdsa = |curve| -> Result<_, Error> {
+            Ok(PublicKeyKind::Ecdsa(EcdsaPublicKey {
+                curve: Curve::from_identifier(curve)?,
+                // SSH uses an uncompressed point with a 0x04 prefix.
+                key: [&[0x04], self.cose_key.key.as_slice()].concat(),
+                sk_application: Some(app.to_owned()),
+            }))
+        };
+
+        let (kind, name) = match self.cose_key.algorithm {
+            ES256 => (ecdsa("nistp256")?, "sk-ecdsa-sha2-nistp256@openssh.com"),
+            ES384 => (ecdsa("nistp384")?, "sk-ecdsa-sha2-nistp384@openssh.com"),
+            EDDSA => (
+                PublicKeyKind::Ed25519(Ed25519PublicKey {
                     key: self.cose_key.key.clone(),
                     sk_application: Some(app.to_owned()),
-                };
-
-                (
-                    PublicKeyKind::Ed25519(k),
-                    KeyType::from_name("sk-ssh-ed25519@openssh.com").unwrap(),
-                )
-            }
-
-            // Unknown
-            _n => return Err(Error::ParsingError),
+                }),
+                "sk-ssh-ed25519@openssh.com",
+            ),
+            _ => return Err(Error::ParsingError),
         };
 
         Ok(PublicKey {
-            key_type,
+            key_type: KeyType::from_name(name)?,
             kind,
             comment: None,
         })
