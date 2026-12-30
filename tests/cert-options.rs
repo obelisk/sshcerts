@@ -69,5 +69,9 @@ fn signed_cert_reparses_and_reverifies() {
         .unwrap();
 
     let parsed = Certificate::from_string(&cert.to_string()).unwrap();
+    assert_eq!(parsed.comment.as_deref(), Some("key_id"));
     assert!(parsed.clone().add_signature(&parsed.signature).is_ok());
+
+    let cert = cert.comment("alice on laptop\r\nnot a comment");
+    assert!(cert.to_string().ends_with(" alice on laptop"));
 }

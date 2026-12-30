@@ -8,13 +8,14 @@ fn parse_ed25519_key_signed_by_ed25519_ca() {
         "jaGVsbAAAAAAAAAAA//////////8AAAAAAAAAggAAABVwZXJtaXQtWDExLWZvcndhcmRpbmcAAAAAAAAAF3Blcm1pdC1hZ2VudC1mb3J3YXJkaW5nAAAAAAAAABZ",
         "wZXJtaXQtcG9ydC1mb3J3YXJkaW5nAAAAAAAAAApwZXJtaXQtcHR5AAAAAAAAAA5wZXJtaXQtdXNlci1yYwAAAAAAAAAAAAAAMwAAAAtzc2gtZWQyNTUxOQAAACB",
         "F8fjQjhPiIQoIpSZUQJCrjBCqLOanQPT9T2VDzoYySAAAAFMAAAALc3NoLWVkMjU1MTkAAABAQQtSUBHzgzLEYLcuYmtZlVz2guW9141tmzSjWnDKrPv07r2W0BB",
-        "cMvF5LlgHwzQN3iY4gfCrfaUF6UW58P/ADg== obelisk@exclave.lan");
+        "cMvF5LlgHwzQN3iY4gfCrfaUF6UW58P/ADg== obelisk@exclave.lan on laptop");
 
-    let cert = Certificate::from_string(&format!("{cert} on laptop\nnot a comment"));
+    let parsed = Certificate::from_string(&format!("{cert}\nnot a comment")).unwrap();
     assert_eq!(
-        cert.unwrap().comment.as_deref(),
+        parsed.comment.as_deref(),
         Some("obelisk@exclave.lan on laptop")
     );
+    assert_eq!(parsed.to_string(), cert);
 }
 
 #[test]

@@ -108,7 +108,8 @@ pub struct Certificate {
     /// Signature of the certificate.
     pub signature: Vec<u8>,
 
-    /// Associated comment, if any.
+    /// Associated comment, if any. `to_string()` prints the first line of the
+    /// comment or, if there is no comment, the first line of the key ID.
     pub comment: Option<String>,
 
     /// The entire serialized certificate, used for exporting
@@ -531,12 +532,13 @@ fn read_principals(buf: &[u8]) -> Result<Vec<String>> {
 impl fmt::Display for Certificate {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if !f.alternate() {
+            let comment = self.comment.as_deref().unwrap_or(&self.key_id);
             write!(
                 f,
                 "{} {} {}",
                 &self.key_type.name,
                 base64::encode(&self.serialized),
-                &self.key_id
+                comment.split(['\r', '\n']).next().unwrap_or("")
             )
         } else {
             let mut pretty: String = format!("Type: {} {}\n", self.key_type, self.cert_type);
