@@ -64,10 +64,13 @@ pub struct Ed25519PublicKey {
 /// Reads the comment of a key or certificate. This is everything after the base64
 /// data until the end of the line, which is how OpenSSH does it.
 pub(crate) fn read_comment(contents: &str, data: &str) -> Option<String> {
-    let (_, rest) = contents.split_once(data)?;
-    let rest = rest.trim_start_matches([' ', '\t']);
-    let comment = rest.split(['\r', '\n']).next()?;
-    (!comment.is_empty()).then(|| comment.to_string())
+    let (_, after_data) = contents.split_once(data)?;
+    let rest_of_line = after_data.split(['\r', '\n']).next()?;
+
+    match rest_of_line.trim_start_matches([' ', '\t']) {
+        "" => None,
+        comment => Some(comment.to_string()),
+    }
 }
 
 /// A type which represents an OpenSSH public key.
