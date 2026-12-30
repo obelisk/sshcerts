@@ -6,7 +6,12 @@ use std::path::Path;
 
 use ring::rand::{SecureRandom, SystemRandom};
 
-use super::{keytype::KeyType, pubkey::PublicKey, reader::Reader, writer::Writer};
+use super::{
+    keytype::KeyType,
+    pubkey::{read_comment, PublicKey},
+    reader::Reader,
+    writer::Writer,
+};
 use super::{signature, SSHCertificateSigner};
 use crate::{error::Error, Result};
 
@@ -103,7 +108,8 @@ pub struct Certificate {
     /// Signature of the certificate.
     pub signature: Vec<u8>,
 
-    /// Associated comment, if any.
+    /// Associated comment, if any. `to_string()` prints the first line of the
+    /// comment or, if there is no comment, the first line of the key ID.
     pub comment: Option<String>,
 
     /// The entire serialized certificate, used for exporting
@@ -151,7 +157,7 @@ impl Certificate {
 
         let outer_kt = KeyType::from_name(iter.next().ok_or(Error::InvalidFormat)?)?;
         let data = iter.next().ok_or(Error::InvalidFormat)?;
-        let comment = iter.next().map(String::from);
+        let comment = read_comment(s, data);
         let decoded = base64::decode(data)?;
 
         let mut cert = Certificate::from_bytes(&decoded)?;
@@ -526,12 +532,13 @@ fn read_principals(buf: &[u8]) -> Result<Vec<String>> {
 impl fmt::Display for Certificate {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if !f.alternate() {
+            let comment = self.comment.as_deref().unwrap_or(&self.key_id);
             write!(
                 f,
                 "{} {} {}",
                 &self.key_type.name,
                 base64::encode(&self.serialized),
-                &self.key_id
+                comment.split(['\r', '\n']).next().unwrap_or("")
             )
         } else {
             let mut pretty: String = format!("Type: {} {}\n", self.key_type, self.cert_type);

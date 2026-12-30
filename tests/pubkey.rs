@@ -17,6 +17,23 @@ fn parse_ed25519_publickey() {
 }
 
 #[test]
+fn parse_publickey_multi_word_comment() {
+    let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH447ysO2G10q6wS6KveQWYJNr7Ux5WjtbDJr/MQ4Xpw";
+    for (rest, comment) in [
+        (" alice on laptop", Some("alice on laptop")),
+        (
+            " \t alice   on\tlaptop  \r\nnot a comment",
+            Some("alice   on\tlaptop  "),
+        ),
+        ("  \t\nnot a comment", None),
+        ("\n", None),
+    ] {
+        let parsed = PublicKey::from_string(&format!("{key}{rest}")).unwrap();
+        assert_eq!(parsed.comment.as_deref(), comment, "{rest:?}");
+    }
+}
+
+#[test]
 fn parse_ecdsa384_publickey() {
     let in_data = "ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBCVw+mPwQPcohKD0L9hDOfbtzMvBUq7WE4RQZ2y7j4dMhdww0Ux0rv3gbhTsvL8GbrfZLOwVkra3WEY1qBDGPLGn1Ym6RLWMqo5qHBjcyDJZGzG0+bAa7np6mtU7ydpkvw== obelisk@exclave.lan";
     let ssh_pubkey = PublicKey::from_string(in_data);
