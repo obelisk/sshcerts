@@ -60,6 +60,14 @@ pub struct AllowedSigner {
     /// Indicates that this key is accepted as a CA.
     pub cert_authority: bool,
 
+    /// Indicates that signatures from a security key need the user to touch it. We don't
+    /// check this, so you have to look for the 0x01 flag in the signature yourself.
+    pub touch_required: bool,
+
+    /// Indicates that signatures from a security key need the user to be verified, usually
+    /// with a PIN. You have to check this one yourself too, the flag is 0x04.
+    pub verify_required: bool,
+
     /// Specifies a list of namespaces that are accepted for this key.
     pub namespaces: Option<Vec<String>>,
 
@@ -115,6 +123,8 @@ impl AllowedSigner {
         let mut signer = Self {
             principals,
             cert_authority: false,
+            touch_required: false,
+            verify_required: false,
             namespaces: None,
             valid_after: None,
             valid_before: None,
@@ -155,6 +165,10 @@ impl AllowedSigner {
             // OpenSSH skips empty options between commas.
             ("", None) => {}
             ("cert-authority", None) => self.cert_authority = true,
+            ("touch-required", None) => self.touch_required = true,
+            ("no-touch-required", None) => self.touch_required = false,
+            ("verify-required", None) => self.verify_required = true,
+            ("no-verify-required", None) => self.verify_required = false,
             ("namespaces", Some(value)) => {
                 if self.namespaces.is_some() {
                     return Err(ParseError::DuplicateOptions(name.to_owned()));
@@ -230,6 +244,12 @@ impl AllowedSigner {
         let mut options = Vec::new();
         if self.cert_authority {
             options.push("cert-authority".to_string());
+        }
+        if self.touch_required {
+            options.push("touch-required".to_string());
+        }
+        if self.verify_required {
+            options.push("verify-required".to_string());
         }
         if let Some(namespaces) = &self.namespaces {
             let value = format_namespaces(namespaces);
