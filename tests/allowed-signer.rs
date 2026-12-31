@@ -172,12 +172,16 @@ fn reject_invalid_options() {
 
 #[test]
 fn parse_security_key_options() {
-    let both = "Touch-Required,verify-required";
+    let touch = "touch-required";
+    let verify = "verify-required";
+    let both = "touch-required,verify-required";
+    let neither = "no-touch-required,no-verify-required";
+
     // The last setting for each flag wins independently.
-    for (options, touch_required, verify_required) in [
-        (format!("no-verify-required,{both}"), true, true),
-        (format!("{both},no-touch-required"), false, true),
-        (format!("{both},no-verify-required"), true, false),
+    for (options, touch_required, verify_required, output) in [
+        (format!("{neither},{both}"), true, true, both),
+        (format!("{both},No-Touch-Required"), false, true, verify),
+        (format!("{both},no-verify-required"), true, false, touch),
     ] {
         let parsed = AllowedSigner::from_string(&format!("alice {options} {KEY}")).unwrap();
         let expected = AllowedSigner {
@@ -187,6 +191,7 @@ fn parse_security_key_options() {
         };
         assert_eq!(parsed, expected, "{options}");
         let written = parsed.to_line().unwrap();
+        assert_eq!(written, format!("alice {output} {KEY}"));
         assert_eq!(AllowedSigner::from_string(&written).unwrap(), expected);
     }
 }
