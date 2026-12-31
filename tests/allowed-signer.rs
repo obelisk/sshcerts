@@ -172,11 +172,12 @@ fn reject_invalid_options() {
 
 #[test]
 fn parse_security_key_options() {
-    // Option names aren't case sensitive and the last one wins
+    let both = "Touch-Required,verify-required";
+    // The last setting for each flag wins independently.
     for (options, touch_required, verify_required) in [
-        ("Touch-Required,verify-required", true, true),
-        ("touch-required,no-touch-required", false, false),
-        ("verify-required,no-verify-required", false, false),
+        (format!("no-verify-required,{both}"), true, true),
+        (format!("{both},no-touch-required"), false, true),
+        (format!("{both},no-verify-required"), true, false),
     ] {
         let parsed = AllowedSigner::from_string(&format!("alice {options} {KEY}")).unwrap();
         let expected = AllowedSigner {
